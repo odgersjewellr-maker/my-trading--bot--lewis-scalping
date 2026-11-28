@@ -694,6 +694,16 @@
       "orderPlaced": true,
       "orderId": "PAPER-1795863060164",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-11-28T18:32:46.299Z",
+      "type": "stop",
+      "symbol": "BTCUSDT",
+      "side": "short",
+      "price": 59335.64214285714,
+      "pnlUSD": -500.0000050999923,
+      "reason": "trailing stop hit",
+      "paperTrading": true
     }
   ],
   "gateBlocks": [
