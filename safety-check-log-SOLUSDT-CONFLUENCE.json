@@ -1246,6 +1246,18 @@
       "orderPlaced": true,
       "orderId": "PAPER-1795960960007",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-11-29T21:43:57.713Z",
+      "type": "partial",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "quantity": 12.422720799999999,
+      "price": 70.56,
+      "pnlUSD": 13.292311255999914,
+      "reason": "scale-out 1R",
+      "orderId": "PAPER-1795988637712",
+      "paperTrading": true
     }
   ],
   "gateBlocks": [
