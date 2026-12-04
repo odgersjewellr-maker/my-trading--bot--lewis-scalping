@@ -2950,6 +2950,18 @@
       "orderPlaced": true,
       "orderId": "PAPER-1796119292924",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-04T22:52:17.469Z",
+      "type": "pyramid",
+      "symbol": "BTCUSDT",
+      "side": "sell",
+      "quantity": 0.013491603190011053,
+      "price": 45724.52,
+      "sizeUSD": 616.8970798937241,
+      "pyramidNum": 1,
+      "orderId": "PAPER-1796424737469",
+      "paperTrading": true
     }
   ],
   "gateBlocks": [
