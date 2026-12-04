@@ -6537,6 +6537,18 @@
       "pyramidNum": 1,
       "orderId": "PAPER-1796290685016",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-04T22:52:24.375Z",
+      "type": "pyramid",
+      "symbol": "SOLUSDT",
+      "side": "sell",
+      "quantity": 17.07884424113468,
+      "price": 56.24,
+      "sizeUSD": 960.5142001214143,
+      "pyramidNum": 2,
+      "orderId": "PAPER-1796424744375",
+      "paperTrading": true
     }
   ]
 }
