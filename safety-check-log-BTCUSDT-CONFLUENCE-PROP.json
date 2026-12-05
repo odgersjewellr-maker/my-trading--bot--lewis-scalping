@@ -1396,6 +1396,12 @@
       "signal": "SELL",
       "gate": "regime",
       "note": "CHOP(14,1H) 65.0 ≥ 61.8 | 20d ret -22.2% (trending)"
+    },
+    {
+      "timestamp": "2026-12-05T08:58:21.535Z",
+      "signal": "SELL",
+      "gate": "adx",
+      "note": "ADX(14) 20.3 < 25"
     }
   ]
 }
