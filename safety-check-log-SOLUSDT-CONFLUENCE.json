@@ -1659,6 +1659,12 @@
       "signal": "SELL",
       "gate": "atr",
       "note": "ATR(14) vs its 20-bar average: contracting"
+    },
+    {
+      "timestamp": "2026-12-05T09:26:51.365Z",
+      "signal": "SELL",
+      "gate": "adx",
+      "note": "ADX(14) 20.4 < 25"
     }
   ]
 }
