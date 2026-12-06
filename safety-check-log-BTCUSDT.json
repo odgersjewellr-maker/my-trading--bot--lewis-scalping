@@ -2974,6 +2974,16 @@
       "pyramidNum": 2,
       "orderId": "PAPER-1796475166623",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-06T10:38:32.534Z",
+      "type": "stop",
+      "symbol": "BTCUSDT",
+      "side": "short",
+      "price": 44528.857142857145,
+      "pnlUSD": 312.4096081043074,
+      "reason": "trailing stop hit",
+      "paperTrading": true
     }
   ],
   "gateBlocks": [
