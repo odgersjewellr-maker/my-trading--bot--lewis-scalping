@@ -1402,6 +1402,12 @@
       "signal": "SELL",
       "gate": "adx",
       "note": "ADX(14) 20.3 < 25"
+    },
+    {
+      "timestamp": "2026-12-08T12:27:00.501Z",
+      "signal": "SELL",
+      "gate": "adx",
+      "note": "ADX(14) 18.1 < 25"
     }
   ]
 }
