@@ -6652,6 +6652,40 @@
       "pnlUSD": -15.899202900000052,
       "reason": "trailing stop hit",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-08T07:57:14.432Z",
+      "type": "entry",
+      "symbol": "SOLUSDT",
+      "side": "sell",
+      "quantity": 39.905043,
+      "price": 59.5,
+      "sizeUSD": 2374.3500585,
+      "portfolioValue": 2372.450588568614,
+      "nkb": {
+        "kernelMA": 59.56063725324741,
+        "sigma": 0.24209972684435171,
+        "upperBand": 60.28693643378046,
+        "lowerBand": 58.83433807271435,
+        "state": -1
+      },
+      "decisionTree": [
+        {
+          "id": "signal",
+          "label": "NKB confirmed band flip (2 bars, volume, 4H MTF)",
+          "passed": true,
+          "detail": "SELL confirmed"
+        },
+        {
+          "id": "shortable",
+          "label": "Shorting available",
+          "passed": true,
+          "detail": "futures mode"
+        }
+      ],
+      "orderPlaced": true,
+      "orderId": "PAPER-1796716634431",
+      "paperTrading": true
     }
   ]
 }
