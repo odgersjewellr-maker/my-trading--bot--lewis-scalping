@@ -6686,6 +6686,16 @@
       "orderPlaced": true,
       "orderId": "PAPER-1796716634431",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-08T19:58:15.436Z",
+      "type": "stop",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "price": 59.76642857142857,
+      "pnlUSD": -10.631843599285645,
+      "reason": "trailing stop hit",
+      "paperTrading": true
     }
   ]
 }
