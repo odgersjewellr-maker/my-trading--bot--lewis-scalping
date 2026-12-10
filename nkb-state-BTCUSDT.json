@@ -1,6 +1,6 @@
 {
-  "state": 1,
-  "pendingSignal": "BUY",
+  "state": -1,
+  "pendingSignal": "SELL",
   "pendingBars": 1,
-  "updatedAt": "2026-12-09T18:23:33.107Z"
+  "updatedAt": "2026-12-10T07:45:07.682Z"
 }
