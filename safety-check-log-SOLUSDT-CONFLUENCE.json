@@ -1671,6 +1671,12 @@
       "signal": "SELL",
       "gate": "regime",
       "note": "CHOP(14,1H) 72.1 ≥ 61.8 | 20d ret -17.6% (trending)"
+    },
+    {
+      "timestamp": "2026-12-13T07:44:39.409Z",
+      "signal": "SELL",
+      "gate": "rsi",
+      "note": "RSI(14) 65.7 doesn't confirm short momentum (need <50)"
     }
   ]
 }
