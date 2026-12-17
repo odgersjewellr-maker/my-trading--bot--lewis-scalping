@@ -6805,6 +6805,37 @@
       "orderPlaced": true,
       "orderId": "PAPER-1797478262431",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-17T10:30:55.706Z",
+      "type": "stop",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "price": 55.60142857142857,
+      "pnlUSD": -12.094851985714323,
+      "reason": "trailing stop hit",
+      "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-17T10:30:55.709Z",
+      "type": "entry",
+      "symbol": "SOLUSDT",
+      "side": "sell",
+      "quantity": 43.124197,
+      "price": 56.8,
+      "sizeUSD": 2449.4543896,
+      "portfolioValue": 2447.494846008466,
+      "nkb": {
+        "kernelMA": 56.260441432364544,
+        "sigma": 0.09323045151509307,
+        "upperBand": 56.54013278690982,
+        "lowerBand": 55.980750077819266,
+        "state": 1
+      },
+      "decisionTree": null,
+      "orderPlaced": true,
+      "orderId": "PAPER-1797503455708",
+      "paperTrading": true
     }
   ]
 }
