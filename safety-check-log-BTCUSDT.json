@@ -3160,6 +3160,37 @@
       "orderPlaced": true,
       "orderId": "PAPER-1797478259001",
       "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-17T10:30:55.281Z",
+      "type": "stop",
+      "symbol": "BTCUSDT",
+      "side": "short",
+      "price": 45192.665714285715,
+      "pnlUSD": -10.5749318185715,
+      "reason": "trailing stop hit",
+      "paperTrading": true
+    },
+    {
+      "timestamp": "2026-12-17T10:30:55.282Z",
+      "type": "entry",
+      "symbol": "BTCUSDT",
+      "side": "sell",
+      "quantity": 0.035633,
+      "price": 45451.77,
+      "sizeUSD": 1619.5829204099998,
+      "portfolioValue": 1618.2721354201472,
+      "nkb": {
+        "kernelMA": 45095.14568093963,
+        "sigma": 138.06198158050125,
+        "upperBand": 45509.33162568114,
+        "lowerBand": 44680.95973619813,
+        "state": 1
+      },
+      "decisionTree": null,
+      "orderPlaced": true,
+      "orderId": "PAPER-1797503455282",
+      "paperTrading": true
     }
   ],
   "gateBlocks": [
