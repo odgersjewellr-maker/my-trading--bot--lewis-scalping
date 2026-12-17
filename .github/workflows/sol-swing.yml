@@ -12,6 +12,7 @@ name: SOL swing book
 # 2026's >=10% SOL moves vs 29-45% for the 15m book. Lags buy-and-hold badly in
 # strong bull years at 1% risk (position size ~15-25% of the book).
 # bot.js refuses STRATEGY_MODE=swing with PAPER_TRADING=false.
+# Also records a market snapshot each run (record-market.mjs).
 
 on:
   schedule:
@@ -63,12 +64,18 @@ jobs:
       - name: Run bot
         run: node bot.js
 
+      # Order-book / positioning snapshot for future backtests (BitGet keeps no
+      # depth history). Read-only; can never affect trading or fail the run.
+      - name: Record market snapshot
+        continue-on-error: true
+        run: SYMBOL=SOLUSDT node record-market.mjs
+
       - name: Persist state back to repo
         run: |
           rm -f .env
           git config user.name "trading-bot"
           git config user.email "actions@users.noreply.github.com"
-          for f in position-SOLUSDT-SWING.json trades-SOLUSDT-SWING.csv safety-check-log-SOLUSDT-SWING.json nkb-state-SOLUSDT-SWING.json portfolio-SOLUSDT-SWING.json; do
+          for f in position-SOLUSDT-SWING.json trades-SOLUSDT-SWING.csv safety-check-log-SOLUSDT-SWING.json nkb-state-SOLUSDT-SWING.json portfolio-SOLUSDT-SWING.json market-snapshots-SOLUSDT.jsonl; do
             [ -f "$f" ] && git add "$f"
           done
           if git diff --cached --quiet; then

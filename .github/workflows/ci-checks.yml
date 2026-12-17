@@ -21,7 +21,7 @@ jobs:
 
       - name: Syntax-check strategy/runtime files
         run: |
-          for f in bot.js backtest.js backtest12m.js backtest-confluence.mjs backtest-scaleout.mjs backtest-swing.mjs dashboard.js server.js; do
+          for f in bot.js backtest.js backtest12m.js backtest-confluence.mjs backtest-scaleout.mjs backtest-swing.mjs record-market.mjs dashboard.js server.js; do
             echo "checking $f"
             node --check "$f"
           done
