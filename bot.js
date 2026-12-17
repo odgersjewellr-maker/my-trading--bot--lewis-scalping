@@ -1254,20 +1254,28 @@ async function run() {
         : price >= position.stopLossPrice;
       if (stopHit) {
         const stoppedSide = position.side;
+        // Book the fill at the current market price, not the stop level. The bot
+        // only checks every ~15 min, so by the time it sees the stop crossed the
+        // market is usually past it — booking at the stop level hid that gap and
+        // overstated paper P&L (median ~0.2-0.3% of notional per stop on SOL/BTC).
+        // stopHit guarantees `price` is at or beyond the stop, never better.
+        const stopLevel = position.stopLossPrice;
+        const fillPrice = price;
+        const gapUSD = Math.abs(fillPrice - stopLevel) * position.quantity;
         const stopPnl = position.side === "long"
-          ? (position.stopLossPrice - position.entryPrice) * position.quantity
-          : (position.entryPrice - position.stopLossPrice) * position.quantity;
+          ? (fillPrice - position.entryPrice) * position.quantity
+          : (position.entryPrice - fillPrice) * position.quantity;
         portfolioValue += stopPnl;
-        paperFee(position.stopLossPrice * position.quantity);
+        paperFee(fillPrice * position.quantity);
         savePortfolio(portfolioValue);
         // Total trade P&L includes any scale-out leg already banked (and added to
         // portfolioValue) earlier in this trade's life — this leg's pnl alone would
         // understate a winning trade whose runner gave back gains before stopping.
         const totalPnl = (position.realizedPnl ?? 0) + stopPnl;
-        console.log(`  ⛔ STOP HIT at $${position.stopLossPrice.toFixed(2)} — P&L $${stopPnl.toFixed(2)} this leg (P&L $${totalPnl.toFixed(2)} total incl. scale-out) | Portfolio: $${portfolioValue.toFixed(2)}`);
-        log.trades.push({ timestamp: new Date().toISOString(), type: "stop", symbol: CONFIG.symbol, side: position.side, price: position.stopLossPrice, pnlUSD: totalPnl, reason: "trailing stop hit", paperTrading: true });
+        console.log(`  ⛔ STOP HIT — stop $${stopLevel.toFixed(2)}, filled at market $${fillPrice.toFixed(2)} (gap -$${gapUSD.toFixed(2)}) — P&L $${stopPnl.toFixed(2)} this leg (P&L $${totalPnl.toFixed(2)} total incl. scale-out) | Portfolio: $${portfolioValue.toFixed(2)}`);
+        log.trades.push({ timestamp: new Date().toISOString(), type: "stop", symbol: CONFIG.symbol, side: position.side, price: fillPrice, stopPrice: stopLevel, gapUSD, pnlUSD: totalPnl, reason: "trailing stop hit", paperTrading: true });
         saveLog(log);
-        writeCsvRow({ side: (position.side === "long" ? "sell" : "buy").toUpperCase(), quantity: position.quantity, price: position.stopLossPrice, totalUSD: position.sizeUSD, orderId: "PAPER-STOP", mode: "PAPER", notes: `Trailing stop hit — P&L $${totalPnl.toFixed(2)} total (${((totalPnl / position.sizeUSD) * 100).toFixed(2)}%) | Portfolio: $${portfolioValue.toFixed(2)}` });
+        writeCsvRow({ side: (position.side === "long" ? "sell" : "buy").toUpperCase(), quantity: position.quantity, price: fillPrice, totalUSD: position.sizeUSD, orderId: "PAPER-STOP", mode: "PAPER", notes: `Trailing stop hit (stop $${stopLevel.toFixed(2)}, filled at market, gap -$${gapUSD.toFixed(2)}) — P&L $${totalPnl.toFixed(2)} total (${((totalPnl / position.sizeUSD) * 100).toFixed(2)}%) | Portfolio: $${portfolioValue.toFixed(2)}` });
         savePosition(null);
         position = null;
 
