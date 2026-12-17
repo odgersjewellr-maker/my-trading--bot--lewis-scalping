@@ -106,6 +106,19 @@ export const CONFIG = {
   // score let bad combinations through just as easily as good ones.
   rsiEntryGate: process.env.RSI_ENTRY_GATE === "true",  // require RSI(14) agree with trade direction (>50 long, <50 short)
   atrExpansionGate: process.env.ATR_EXPANSION_GATE === "true", // require ATR(14) > its own 20-bar average
+  // Moving-average trend filter (opt-in, default off): only open longs with price
+  // above the MA and shorts with price below it, on the bot's own TIMEFRAME.
+  // "off" | "sma21" | "sma50" | "ema21" | "ema50". Gates new entries AND the
+  // re-entry after a stop; never blocks exits or stops. Backtested 2026-12 by
+  // replaying the bot at its real run times (honest stop fills, 0.08% costs):
+  // SOL 15m sma50 took Jul–Dec from +12% to +23% and Jan–Jun from -4% to +29%,
+  // roughly halving max drawdown (26%->18%, 52%->24%). Both periods were mostly
+  // falling markets — untested in a sustained uptrend.
+  maFilter: (process.env.MA_FILTER || "off").toLowerCase(),
+  // Immediate same-direction re-entry after a paper stop when ADX is strong.
+  // Default true (existing behaviour). Same backtest: turning it off alongside
+  // sma50 took SOL Jan–Jun from +29% to +50% (DD 24%->17%), Jul–Dec unchanged.
+  reentryAfterStop: process.env.REENTRY_AFTER_STOP !== "false",
   maxTradeSizeUSD: parseFloat(process.env.MAX_TRADE_SIZE_USD || "5000"),
   maxTradesPerDay: parseInt(process.env.MAX_TRADES_PER_DAY || "3"),
   paperTrading: process.env.PAPER_TRADING !== "false",
@@ -338,6 +351,27 @@ const KERNELS = {
 };
 if (!KERNELS[NKB.kernel]) {
   throw new Error(`Unknown NKB_KERNEL "${NKB.kernel}" — expected gaussian, epanechnikov, or tricube`);
+}
+
+const MA_FILTERS = ["off", "sma21", "sma50", "ema21", "ema50"];
+if (!MA_FILTERS.includes(CONFIG.maFilter)) {
+  throw new Error(`Unknown MA_FILTER "${CONFIG.maFilter}" — expected ${MA_FILTERS.join(", ")}`);
+}
+
+// Value of the configured MA_FILTER moving average on the latest candle
+// (the same candle set — forming bar included — that "price" comes from).
+function calcMAFilter(candles, kind) {
+  if (kind === "off") return null;
+  const period = parseInt(kind.slice(3), 10);
+  const closes = candles.map((c) => c.close);
+  if (closes.length < period) return null;
+  if (kind.startsWith("sma")) {
+    return closes.slice(-period).reduce((a, b) => a + b, 0) / period;
+  }
+  const k = 2 / (period + 1);
+  let ema = closes[0];
+  for (const c of closes) ema = c * k + ema * (1 - k);
+  return ema;
 }
 
 function calcATR(candles, period = 14) {
@@ -810,7 +844,7 @@ function generateTaxSummary() {
 // Gates that are off (CONFIG.regimeGate === "off", adxEntryMin <= 0, etc.) are
 // skipped as nodes entirely rather than auto-passed, so the tree only ever
 // shows checks that are actually in force for this run.
-function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding }) {
+function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding, maAllows }) {
   const side = buySignal ? "buy" : sellSignal ? "sell" : null;
   const positionSide = buySignal ? "long" : sellSignal ? "short" : null;
   const nodes = [];
@@ -828,6 +862,13 @@ function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows,
 
   if (CONFIG.regimeGate !== "off" && !node("regime", `Regime gate [${CONFIG.regimeGate}]`, regimeAllows, regimeNote)) {
     return { verdict: "blocked", side, positionSide, blockedAt: "regime", note: regimeNote, nodes };
+  }
+
+  if (CONFIG.maFilter !== "off") {
+    const { pass, note } = maAllows(positionSide);
+    if (!node("ma", `MA filter [${CONFIG.maFilter}]`, pass, note)) {
+      return { verdict: "blocked", side, positionSide, blockedAt: "ma", note, nodes };
+    }
   }
 
   if (CONFIG.adxEntryMin > 0) {
@@ -897,6 +938,15 @@ async function run() {
   const adxStrong = adxValue != null && adxValue >= 25;
   const rsiValue = calcRSI(candles, 14);
   const atrExpanding = calcATRExpanding(candles, CONFIG.atrPeriod, 20);
+  const maValue = calcMAFilter(candles, CONFIG.maFilter);
+  // Side-aware MA check shared by fresh entries and re-entries. A missing MA
+  // value (not enough candles) fails closed: no entry rather than an unfiltered one.
+  const maAllows = (positionSide) => {
+    if (CONFIG.maFilter === "off") return { pass: true, note: "off" };
+    const pass = maValue != null && (positionSide === "long" ? price > maValue : price < maValue);
+    const note = `price $${price.toFixed(2)} ${maValue == null ? "vs N/A" : (price > maValue ? ">" : "<=") + ` ${CONFIG.maFilter.toUpperCase()} $${maValue.toFixed(2)}`} — ${positionSide} ${pass ? "allowed" : "blocked"}`;
+    return { pass, note };
+  };
   console.log(`  Kernel MA:    $${nkb.kernelMA.toFixed(2)}`);
   console.log(`  Upper Band:   $${nkb.upperBand.toFixed(2)}`);
   console.log(`  Lower Band:   $${nkb.lowerBand.toFixed(2)}`);
@@ -906,6 +956,9 @@ async function run() {
   console.log(`  RSI(14):      ${rsiValue != null ? rsiValue.toFixed(1) : "N/A"}`);
   console.log(`  ATR(${CONFIG.atrPeriod}):      ${atr ? "$" + atr.toFixed(2) : "N/A"}${atrExpanding != null ? (atrExpanding ? " 📈 expanding" : " 📉 contracting") : ""}`);
   console.log(`  4H State:     ${nkb4h.state === 1 ? "🟢 BULLISH" : nkb4h.state === -1 ? "🔴 BEARISH" : "⚪ NEUTRAL"} (MTF filter)`);
+  if (CONFIG.maFilter !== "off") {
+    console.log(`  ${CONFIG.maFilter.toUpperCase().padEnd(13)} ${maValue != null ? "$" + maValue.toFixed(2) : "N/A"} — ${maValue == null ? "not enough candles" : price > maValue ? "longs only" : "shorts only"} (MA filter)`);
+  }
 
   // ── Volume filter ──────────────────────────────────────────────────────────
   const volSMAArr  = calcVolumeSMA(candles, NKB.volumeSMA);
@@ -1279,15 +1332,24 @@ async function run() {
         savePosition(null);
         position = null;
 
-        // Re-entry: if ADX still strong, immediately re-enter same direction at half size
-        // (disabled in prop mode — the validated challenge sim has no re-entries)
-        if (adxStrong && !CONFIG.propMode) {
+        // Re-entry: if ADX still strong, immediately re-enter same direction at full size
+        // (disabled in prop mode — the validated challenge sim has no re-entries —
+        // and when REENTRY_AFTER_STOP=false)
+        if (adxStrong && !CONFIG.propMode && !CONFIG.reentryAfterStop) {
+          console.log(`  Re-entry after stop disabled (REENTRY_AFTER_STOP=false) — waiting for a fresh signal`);
+        } else if (adxStrong && !CONFIG.propMode) {
           const reOrderSide = stoppedSide === "long" ? "buy" : "sell";
           const mtfOk = stoppedSide === "long" ? mtfOkLong : mtfOkShort;
+          const ma = maAllows(stoppedSide);
           if (mtfOk && !regimeAllows) {
             console.log(`  🚦 REGIME GATE — re-entry blocked (${regimeNote})`);
             log.gateBlocks = log.gateBlocks || [];
             log.gateBlocks.push({ timestamp: new Date().toISOString(), signal: `re-entry ${stoppedSide}`, note: regimeNote });
+            saveLog(log);
+          } else if (mtfOk && !ma.pass) {
+            console.log(`  🚦 MA FILTER — re-entry blocked (${ma.note})`);
+            log.gateBlocks = log.gateBlocks || [];
+            log.gateBlocks.push({ timestamp: new Date().toISOString(), signal: `re-entry ${stoppedSide}`, gate: "ma", note: ma.note });
             saveLog(log);
           } else if (mtfOk) {
             console.log(`  ♻️  ADX ${adxValue.toFixed(1)} still strong — re-entering ${stoppedSide.toUpperCase()} at full size`);
@@ -1449,7 +1511,7 @@ async function run() {
     console.log(`✅ ${positionSide} opened — exits on next NKB reversal signal only`);
   }
 
-  const decision = buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding });
+  const decision = buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding, maAllows });
   printDecisionTree(decision.nodes);
 
   if (decision.verdict === "none") {

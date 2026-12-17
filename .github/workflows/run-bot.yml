@@ -185,6 +185,8 @@ jobs:
           PAPER_TRADING=true
           PAPER_FEE_RATE=0.0008
           REGIME_GATE=off
+          MA_FILTER=sma50
+          REENTRY_AFTER_STOP=false
           EOF
 
       - name: Run bot
