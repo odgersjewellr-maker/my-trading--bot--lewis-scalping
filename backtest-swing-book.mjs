@@ -5,6 +5,7 @@
  *   node backtest-swing-book.mjs --risk 1              another risk % per trade
  *   node backtest-swing-book.mjs --symbols SOLUSDT,ETHUSDT,BTCUSDT
  *   node backtest-swing-book.mjs --table               risk 1-5% table with 2-year bootstrap odds
+ *   node backtest-swing-book.mjs --from 2026-07-02 --to 2026-12-17   one window
  *
  * One shared account. NKB on CLOSED 4H candles; EMA(200, 4H) side only; enter on
  * a state flip or re-enter while the state holds (not on the exit candle); initial
@@ -13,12 +14,15 @@
  * stop, or at the open if price gapped through, minus 0.05% slippage. Position
  * notional ≤ 1× equity, book ≤ 2×; no new entries 35% below peak equity (in the
  * bot that halt holds until a person resets it, so here it ends the run). Risk is a
- * % of mark-to-market equity. 0.08% cost per side. No funding costs modelled.
+ * % of mark-to-market equity. 0.08% cost per side (BitGet taker 0.06% + slippage).
+ * Perpetual funding is charged/credited every 8h from Binance USDT-M funding history
+ * (data.binance.vision); --no-funding turns it off.
  *
  * Settings chosen on 2021–2024 (in-sample), checked on 2025+ (out-of-sample).
  * Data: Binance spot klines (data-api.binance.vision), cached in .backtest-cache/.
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { inflateRawSync } from "zlib";
 process.env.NKB_KERNEL = "gaussian"; process.env.NKB_BAND_MULT = "3.0"; process.env.NKB_BANDWIDTH = "6.0";
 process.env.STRATEGY_MODE = "scalp"; process.env.PAPER_TRADING = "true"; // keep bot.js load-time guards neutral
 const { calcNKB, calcATR } = await import("./bot.js");
@@ -26,6 +30,7 @@ const { calcNKB, calcATR } = await import("./bot.js");
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
 const SYMS = arg("--symbols", "SOLUSDT,ETHUSDT").split(",");
 const RISK = parseFloat(arg("--risk", "2")) / 100;
+const FUNDING = !process.argv.includes("--no-funding");
 const H1 = 36e5, H4 = 144e5, CACHE = ".backtest-cache";
 const P = { stop: 3, trail: 5, ema: 200, perPos: 1, gross: 2, haltDd: 0.35, slip: 0.0005, fee: 0.0008 };
 
@@ -45,23 +50,49 @@ async function klines(sym, iv) {
   return out; // [time, open, high, low, close, volume]
 }
 
+// Binance USDT-M funding history: monthly zip archives (one CSV each), cached.
+async function funding(sym) {
+  const file = `${CACHE}/${sym}-funding.json`;
+  const out = existsSync(file) ? JSON.parse(readFileSync(file)) : {};
+  const now = new Date();
+  for (let y = 2020; y <= now.getUTCFullYear(); y++) for (let m = 1; m <= 12; m++) {
+    const key = `${y}-${String(m).padStart(2, "0")}`;
+    if (out[key] || new Date(Date.UTC(y, m, 1)) > now) continue; // month not finished yet
+    const r = await fetch(`https://data.binance.vision/data/futures/um/monthly/fundingRate/${sym}/${sym}-fundingRate-${key}.zip`);
+    if (!r.ok) continue; // before listing, or not yet published
+    const z = Buffer.from(await r.arrayBuffer());
+    const nameLen = z.readUInt16LE(26), extraLen = z.readUInt16LE(28), size = z.readUInt32LE(18), method = z.readUInt16LE(8);
+    const body = z.subarray(30 + nameLen + extraLen, 30 + nameLen + extraLen + size);
+    const csv = (method === 8 ? inflateRawSync(body) : body).toString();
+    out[key] = csv.trim().split("\n").slice(1).map((l) => l.split(",")).filter((c) => c.length >= 3 && !isNaN(+c[0])).map((c) => [Math.round(+c[0] / H1) * H1, +c[2]]);
+  }
+  writeFileSync(file, JSON.stringify(out));
+  return new Map(Object.values(out).flat());
+}
+
 async function prep(sym) {
   const raw = await klines(sym, "4h"), H = await klines(sym, "1h");
   const B = raw.map((k) => ({ time: k[0], open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] })); // NKB is volume-weighted
   const ind = B.map((b, j) => { if (j < 300) return null; const w = B.slice(Math.max(0, j - 499), j + 1); return { state: calcNKB(w).state, atr: calcATR(w, 14) }; });
   const k = 2 / (P.ema + 1); let e = B[0].close;
   const ema = B.map((b, j) => (e = j ? b.close * k + e * (1 - k) : b.close, j < P.ema ? null : e));
-  return { sym, B, ind, ema, H, j4: new Map(B.map((b, j) => [b.time, j])), h1: new Map(H.map((x, i) => [x[0], i])), lastT: H.at(-1)[0] };
+  const F = FUNDING ? await funding(sym) : new Map();
+  return { sym, F, B, ind, ema, H, j4: new Map(B.map((b, j) => [b.time, j])), h1: new Map(H.map((x, i) => [x[0], i])), lastT: H.at(-1)[0] };
 }
 
 function run(U, o) {
   const start = Date.parse(o.start), end = Math.min(Date.parse(o.end ?? "2100-01-01"), Math.min(...U.map((D) => D.lastT)));
-  let cash = 1000, peak = 1000, maxDD = 0, t = 0, halted = null;
+  let cash = 1000, peak = 1000, maxDD = 0, t = 0, halted = null, fundingPaid = 0;
   const pos = new Map(), lastExit = new Map(), prev = new Map(), trades = [], daily = [];
   const px = (D) => { const i = D.h1.get(t); return i == null ? null : D.H[i][4]; };
   const m2m = () => { let u = 0; for (const [D, p] of pos) u += ((px(D) ?? p.last) - p.entry) * p.qty * p.side; return cash + u; };
   const exit = (D, fill) => { const p = pos.get(D); const pnl = (fill - p.entry) * p.qty * p.side - fill * p.qty * P.fee; cash += pnl; p.net += pnl; trades.push({ sym: D.sym, R: p.net / p.risk, net: p.net, t: p.t, exitT: t }); pos.delete(D); lastExit.set(D, Math.floor(t / H4) * H4); };
   for (t = start; t <= end; t += H1) {
+    for (const [D, p] of pos) { // perpetual funding settles on the hour: longs pay a positive rate
+      const fr = D.F.get(t); if (fr == null) continue;
+      const i = D.h1.get(t); const mark = i == null ? p.last : D.H[i][1];
+      const pay = p.side * fr * p.qty * mark; cash -= pay; p.net -= pay; fundingPaid += pay;
+    }
     for (const [D, p] of [...pos]) { // resting stops on the 1H bar starting at t
       const i = D.h1.get(t); if (i == null) continue;
       const [, op, hi, lo, cl] = D.H[i]; p.last = cl;
@@ -98,9 +129,9 @@ function run(U, o) {
   const sdv = Math.sqrt(rets.reduce((a, b) => a + (b - mu) ** 2, 0) / rets.length);
   const w = trades.filter((x) => x.net > 0), l = trades.filter((x) => x.net <= 0);
   return { fin, cagr: (Math.pow(fin / 1000, 1 / yrs) - 1) * 100, maxDD: maxDD * 100, sharpe: (mu / sdv) * Math.sqrt(365), trades: trades.length, win: (100 * w.length) / Math.max(1, trades.length),
-    pf: w.reduce((a, x) => a + x.net, 0) / Math.max(1e-9, -l.reduce((a, x) => a + x.net, 0)), rets, halted };
+    pf: w.reduce((a, x) => a + x.net, 0) / Math.max(1e-9, -l.reduce((a, x) => a + x.net, 0)), rets, halted, fundingPaid };
 }
-const fmt = (r) => `$1000→$${r.fin.toFixed(0).padStart(6)}  CAGR ${r.cagr.toFixed(0).padStart(4)}%  maxDD ${r.maxDD.toFixed(0).padStart(2)}%  Sharpe ${r.sharpe.toFixed(2)}  PF ${r.pf.toFixed(2)}  ${r.trades}tr win ${r.win.toFixed(0)}%${r.halted ? `  ** HALTED ${r.halted} (35% below peak) **` : ""}`;
+const fmt = (r) => `$1000→$${r.fin.toFixed(0).padStart(6)}  CAGR ${r.cagr.toFixed(0).padStart(4)}%  maxDD ${r.maxDD.toFixed(0).padStart(2)}%  Sharpe ${r.sharpe.toFixed(2)}  PF ${r.pf.toFixed(2)}  ${r.trades}tr win ${r.win.toFixed(0)}%  funding ${r.fundingPaid >= 0 ? "-" : "+"}$${Math.abs(r.fundingPaid).toFixed(0)}${r.halted ? `  ** HALTED ${r.halted} (35% below peak) **` : ""}`;
 
 // 2-year block bootstrap (30-day blocks) of the full-period daily returns
 function bootstrap(rets, n = 5000) {
@@ -112,9 +143,14 @@ function bootstrap(rets, n = 5000) {
 }
 
 const U = []; for (const s of SYMS) U.push(await prep(s));
+if (arg("--from")) { // one custom window, e.g. --from 2026-07-02 --to 2026-12-17T21:00:00Z
+  const r = run(U, { start: arg("--from"), end: arg("--to"), risk: RISK });
+  console.log(`${SYMS.join("+")} ${arg("--from")} → ${arg("--to") ?? "now"}, risk ${(RISK * 100).toFixed(1)}%:`, fmt(r));
+  process.exit(0);
+}
 const risks = process.argv.includes("--table") ? [0.01, 0.015, 0.02, 0.03, 0.05] : [RISK];
 for (const risk of risks) {
-  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills`);
+  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}`);
   const full = run(U, { start: "2021-01-01", risk });
   console.log("  full 2021+          :", fmt(full));
   console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk })));
