@@ -1,0 +1,50 @@
+{
+  "trades": [
+    {
+      "timestamp": "2026-12-18T20:38:05.118Z",
+      "type": "entry",
+      "symbol": "SOLUSDT",
+      "side": "sell",
+      "quantity": 4.4,
+      "price": 57.435,
+      "sizeUSD": 252.71400000000003,
+      "equity": 1000,
+      "riskUSD": 19.65668571428572,
+      "stopLossPrice": 61.90242857142857,
+      "nkb": {
+        "kernelMA": 55.90456552302366,
+        "sigma": 1.2239677839785057,
+        "upperBand": 59.57646887495918,
+        "lowerBand": 52.232662171088144,
+        "state": -1
+      },
+      "orderPlaced": true,
+      "orderId": "PAPER-1797626285118-SOLUSDT",
+      "paperTrading": true,
+      "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-18T20:38:05.118Z",
+      "type": "entry",
+      "symbol": "ETHUSDT",
+      "side": "sell",
+      "quantity": 0.15,
+      "price": 1498.74,
+      "sizeUSD": 224.811,
+      "equity": 999.7978288,
+      "riskUSD": 19.731214285714294,
+      "stopLossPrice": 1630.2814285714287,
+      "nkb": {
+        "kernelMA": 1413.8774169479505,
+        "sigma": 49.08135848938241,
+        "upperBand": 1561.1214924160977,
+        "lowerBand": 1266.6333414798032,
+        "state": -1
+      },
+      "orderPlaced": true,
+      "orderId": "PAPER-1797626285118-ETHUSDT",
+      "paperTrading": true,
+      "mode": "swing-book"
+    }
+  ]
+}
