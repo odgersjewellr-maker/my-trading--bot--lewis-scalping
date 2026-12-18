@@ -7,6 +7,8 @@
  *   node backtest-swing-book.mjs --table               risk 1-5% table with 2-year bootstrap odds
  *   node backtest-swing-book.mjs --from 2026-07-02 --to 2026-12-17   one window
  *   node backtest-swing-book.mjs --risk 1.5 --pyramid 2,1.5,1   add to winners (the pyramid book)
+ *   node backtest-swing-book.mjs --risk 1.6 --mom 6,1,1.25,0.8  momentum sizing (SWING_MOM_BARS/ATR/HI/LO):
+ *        risk × 1.25 when the last 6 closed candles moved ≥ 1 ATR in the trade's direction, else × 0.8
  *
  * One shared account. NKB on CLOSED 4H candles; EMA(200, 4H) side only; enter on
  * a state flip or re-enter while the state holds (not on the exit candle); initial
@@ -34,6 +36,7 @@ const RISK = parseFloat(arg("--risk", "2")) / 100;
 const FUNDING = !process.argv.includes("--no-funding");
 // --pyramid R,riskPct,max   e.g. --pyramid 2,1.5,1 : add riskPct% (to the current stop) once up R×initial stop
 const TRAIL = arg("--trail", "chandelier"); // see trailStop()
+const MOM = arg("--mom") ? (([b, a, h, l]) => ({ bars: +b, atr: +a, hi: +h, lo: +l }))(arg("--mom").split(",")) : null;
 const PYR = arg("--pyramid") ? (([r, k, m]) => ({ r: +r, risk: +k / 100, max: +(m ?? 1) }))(arg("--pyramid").split(",")) : null;
 const H1 = 36e5, H4 = 144e5, CACHE = ".backtest-cache";
 const P = { stop: 3, trail: 5, ema: 200, perPos: 1, gross: 2, haltDd: 0.35, slip: 0.0005, fee: 0.0008 };
@@ -143,14 +146,15 @@ function run(U, o) {
         }
         const want = (flipped || t4 > (lastExit.get(D) ?? -1)) ? state : 0;
         if (!want || D.ema[j] == null || (want === 1 ? close <= D.ema[j] : close >= D.ema[j])) continue;
-        cands.push({ D, want, atr, close });
+        cands.push({ D, want, atr, close, mom: MOM ? (close - D.B[j - MOM.bars].close) * want / atr : 0 });
       }
       if (cands.length && 1 - eqNow / peak >= P.haltDd && !halted) halted = new Date(t).toISOString().slice(0, 10);
       for (const c of cands) {
         if (halted) break;
         let gross = 0; for (const [, p] of pos) gross += p.last * p.qty;
         const room = eqNow * P.gross - gross; if (room <= eqNow * 0.02) break;
-        const sd = P.stop * c.atr, qty = Math.min(eqNow * o.risk / sd, eqNow * P.perPos / c.close, room / c.close);
+        const rk = MOM ? o.risk * (c.mom >= MOM.atr ? MOM.hi : MOM.lo) : o.risk;
+        const sd = P.stop * c.atr, qty = Math.min(eqNow * rk / sd, eqNow * P.perPos / c.close, room / c.close);
         cash -= qty * c.close * P.fee;
         pos.set(c.D, { side: c.want, entry: c.close, first: c.close, sd0: sd, adds: 0, qty, stop: c.want === 1 ? c.close - sd : c.close + sd, best: c.close, risk: qty * sd, net: -qty * c.close * P.fee, last: c.close, t });
       }
@@ -195,7 +199,7 @@ if (arg("--from")) { // one custom window, e.g. --from 2026-07-02 --to 2026-12-1
 }
 const risks = process.argv.includes("--table") ? [0.01, 0.015, 0.02, 0.03, 0.05] : [RISK];
 for (const risk of risks) {
-  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}${PYR ? `, add ${(PYR.risk * 100).toFixed(1)}% at +${PYR.r}R (max ${PYR.max})` : ""}, trail ${TRAIL}`);
+  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}${PYR ? `, add ${(PYR.risk * 100).toFixed(1)}% at +${PYR.r}R (max ${PYR.max})` : ""}, trail ${TRAIL}${MOM ? `, momentum sizing ×${MOM.hi}/×${MOM.lo} at ${MOM.atr} ATR over ${MOM.bars} candles` : ""}`);
   const full = run(U, { start: "2021-01-01", risk, pyramid: PYR, trailMode: TRAIL });
   console.log("  full 2021+          :", fmt(full));
   console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk, pyramid: PYR, trailMode: TRAIL })));
