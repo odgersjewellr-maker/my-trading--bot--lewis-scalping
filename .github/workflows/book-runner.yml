@@ -1,0 +1,59 @@
+name: Swing book runner (every minute)
+
+# Keeps server/run-books.mjs running so the swing paper books act within about
+# a minute of each 4H candle close and their resting stops are replayed every
+# minute, instead of whenever the */15 cron happens to fire (in replay, late
+# runs cost ~15% of profit, Jul-Dec 2026).
+#
+# Each job runs the books for ~5h40m (GitHub's limit is 6h). The hourly
+# schedule plus the concurrency group keeps exactly one job running and one
+# queued, so the next job starts as soon as the previous one ends.
+# Free for public repositories. The same script runs on Render or a VPS; only
+# one runner may drive a book at a time.
+#
+# Books (config in books/*.env, PAPER only, public market data only, so no
+# exchange keys are passed to this workflow):
+#   SWING-BOOK      SOL+ETH, 2% risk, stop 3x ATR, trail 5x ATR
+#   SWING-BOOK-PYR  same, 1.5% risk + one 1.5% add once a trade is up 2R
+#
+# Drawdown halt: a book 35% below its peak stops opening trades until someone
+# reviews it and runs this workflow manually with reset_peak set to that book.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      reset_peak:
+        description: "Reset one book's peak equity (clears its 35% drawdown halt) — only after review"
+        type: choice
+        options: [none, SWING-BOOK, SWING-BOOK-PYR]
+        default: none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swing-book-runner
+  cancel-in-progress: false
+
+jobs:
+  run-books:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - run: npm install
+
+      - name: Run the books every minute (~5h40m)
+        env:
+          RESET: ${{ github.event_name == 'workflow_dispatch' && inputs.reset_peak || 'none' }}
+        run: |
+          ARGS="--books swing-book,swing-book-pyramid --minutes 340"
+          if [ "$RESET" != "none" ]; then ARGS="$ARGS --reset-peak $RESET"; fi
+          node server/run-books.mjs $ARGS

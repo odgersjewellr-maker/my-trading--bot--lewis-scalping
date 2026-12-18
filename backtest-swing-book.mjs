@@ -6,6 +6,7 @@
  *   node backtest-swing-book.mjs --symbols SOLUSDT,ETHUSDT,BTCUSDT
  *   node backtest-swing-book.mjs --table               risk 1-5% table with 2-year bootstrap odds
  *   node backtest-swing-book.mjs --from 2026-07-02 --to 2026-12-17   one window
+ *   node backtest-swing-book.mjs --risk 1.5 --pyramid 2,1.5,1   add to winners (the pyramid book)
  *
  * One shared account. NKB on CLOSED 4H candles; EMA(200, 4H) side only; enter on
  * a state flip or re-enter while the state holds (not on the exit candle); initial
@@ -31,6 +32,8 @@ const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? proces
 const SYMS = arg("--symbols", "SOLUSDT,ETHUSDT").split(",");
 const RISK = parseFloat(arg("--risk", "2")) / 100;
 const FUNDING = !process.argv.includes("--no-funding");
+// --pyramid R,riskPct,max   e.g. --pyramid 2,1.5,1 : add riskPct% (to the current stop) once up R×initial stop
+const PYR = arg("--pyramid") ? (([r, k, m]) => ({ r: +r, risk: +k / 100, max: +(m ?? 1) }))(arg("--pyramid").split(",")) : null;
 const H1 = 36e5, H4 = 144e5, CACHE = ".backtest-cache";
 const P = { stop: 3, trail: 5, ema: 200, perPos: 1, gross: 2, haltDd: 0.35, slip: 0.0005, fee: 0.0008 };
 
@@ -106,7 +109,16 @@ function run(U, o) {
         const { state, atr } = D.ind[j], close = D.B[j].close, ps = prev.get(D);
         const flipped = ps != null && state !== 0 && state !== ps; prev.set(D, state);
         const p = pos.get(D);
-        if (p) { p.best = p.side === 1 ? Math.max(p.best, close) : Math.min(p.best, close); const ns = p.side === 1 ? p.best - P.trail * atr : p.best + P.trail * atr; p.stop = p.side === 1 ? Math.max(p.stop, ns) : Math.min(p.stop, ns); continue; }
+        if (p) {
+          p.best = p.side === 1 ? Math.max(p.best, close) : Math.min(p.best, close); const ns = p.side === 1 ? p.best - P.trail * atr : p.best + P.trail * atr; p.stop = p.side === 1 ? Math.max(p.stop, ns) : Math.min(p.stop, ns);
+          const pyr = o.pyramid;
+          if (pyr && p.adds < pyr.max && (close - p.first) * p.side >= pyr.r * (p.adds + 1) * p.sd0 && (close - p.stop) * p.side > 0 && 1 - eqNow / peak < P.haltDd) {
+            let gross = 0; for (const [, q] of pos) gross += q.last * q.qty;
+            const aq = Math.min(eqNow * pyr.risk / Math.abs(close - p.stop), eqNow * P.perPos / close - p.qty, (eqNow * P.gross - gross) / close);
+            if (aq > 0) { const f = aq * close * P.fee; cash -= f; p.net -= f; p.entry = (p.entry * p.qty + close * aq) / (p.qty + aq); p.qty += aq; p.adds++; }
+          }
+          continue;
+        }
         const want = (flipped || t4 > (lastExit.get(D) ?? -1)) ? state : 0;
         if (!want || D.ema[j] == null || (want === 1 ? close <= D.ema[j] : close >= D.ema[j])) continue;
         cands.push({ D, want, atr, close });
@@ -118,7 +130,7 @@ function run(U, o) {
         const room = eqNow * P.gross - gross; if (room <= eqNow * 0.02) break;
         const sd = P.stop * c.atr, qty = Math.min(eqNow * o.risk / sd, eqNow * P.perPos / c.close, room / c.close);
         cash -= qty * c.close * P.fee;
-        pos.set(c.D, { side: c.want, entry: c.close, qty, stop: c.want === 1 ? c.close - sd : c.close + sd, best: c.close, risk: qty * sd, net: -qty * c.close * P.fee, last: c.close, t });
+        pos.set(c.D, { side: c.want, entry: c.close, first: c.close, sd0: sd, adds: 0, qty, stop: c.want === 1 ? c.close - sd : c.close + sd, best: c.close, risk: qty * sd, net: -qty * c.close * P.fee, last: c.close, t });
       }
     }
     const eq = m2m(); peak = Math.max(peak, eq); maxDD = Math.max(maxDD, 1 - eq / peak);
@@ -144,18 +156,18 @@ function bootstrap(rets, n = 5000) {
 
 const U = []; for (const s of SYMS) U.push(await prep(s));
 if (arg("--from")) { // one custom window, e.g. --from 2026-07-02 --to 2026-12-17T21:00:00Z
-  const r = run(U, { start: arg("--from"), end: arg("--to"), risk: RISK });
+  const r = run(U, { start: arg("--from"), end: arg("--to"), risk: RISK, pyramid: PYR });
   console.log(`${SYMS.join("+")} ${arg("--from")} → ${arg("--to") ?? "now"}, risk ${(RISK * 100).toFixed(1)}%:`, fmt(r));
   process.exit(0);
 }
 const risks = process.argv.includes("--table") ? [0.01, 0.015, 0.02, 0.03, 0.05] : [RISK];
 for (const risk of risks) {
-  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}`);
-  const full = run(U, { start: "2021-01-01", risk });
+  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}${PYR ? `, add ${(PYR.risk * 100).toFixed(1)}% at +${PYR.r}R (max ${PYR.max})` : ""}`);
+  const full = run(U, { start: "2021-01-01", risk, pyramid: PYR });
   console.log("  full 2021+          :", fmt(full));
-  console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk })));
-  console.log("  out-of-sample 2025+ :", fmt(run(U, { start: "2025-01-01", risk })));
-  let ys = "  years:"; for (let y = 2021; y <= new Date().getUTCFullYear(); y++) ys += ` ${y} ${run(U, { start: `${y}-01-01`, end: `${y}-12-31T23:00:00Z`, risk }).cagr.toFixed(0)}%`;
+  console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk, pyramid: PYR })));
+  console.log("  out-of-sample 2025+ :", fmt(run(U, { start: "2025-01-01", risk, pyramid: PYR })));
+  let ys = "  years:"; for (let y = 2021; y <= new Date().getUTCFullYear(); y++) ys += ` ${y} ${run(U, { start: `${y}-01-01`, end: `${y}-12-31T23:00:00Z`, risk, pyramid: PYR }).cagr.toFixed(0)}%`;
   console.log(ys);
   console.log("  " + bootstrap(full.rets));
 }

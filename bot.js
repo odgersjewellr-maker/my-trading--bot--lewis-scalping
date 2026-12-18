@@ -152,6 +152,14 @@ export const CONFIG = {
     // A flat book can't climb back to its peak, so the drawdown halt holds until a
     // person reviews it and runs once with SWING_RESET_PEAK=true (logged).
     resetPeak:      process.env.SWING_RESET_PEAK === "true",
+    // Adding to winners (off unless SWING_PYRAMID_R > 0): on a closed signal
+    // candle, once the position is up SWING_PYRAMID_R × its initial stop
+    // distance (from the first entry), add SWING_PYRAMID_RISK_PCT of equity
+    // measured to the CURRENT trailing stop. Up to SWING_PYRAMID_MAX adds; the
+    // n-th add needs n × SWING_PYRAMID_R. Same per-position / book caps apply.
+    pyramidR:       parseFloat(process.env.SWING_PYRAMID_R || "0"),
+    pyramidRiskPct: parseFloat(process.env.SWING_PYRAMID_RISK_PCT || "1"),
+    pyramidMax:     parseInt(process.env.SWING_PYRAMID_MAX || "1", 10),
   },
   maxTradeSizeUSD: parseFloat(process.env.MAX_TRADE_SIZE_USD || "5000"),
   maxTradesPerDay: parseInt(process.env.MAX_TRADES_PER_DAY || "3"),
@@ -401,6 +409,13 @@ if (CONFIG.strategyMode === "swing-book") {
   if (!(b.maxPosNotional > 0 && b.maxPosNotional <= b.maxGross)) throw new Error(`SWING_MAX_POS_NOTIONAL must be in (0, SWING_MAX_GROSS] (got ${b.maxPosNotional})`);
   if (!(b.haltDdPct > 0 && b.haltDdPct <= 50)) throw new Error(`SWING_HALT_DD_PCT must be in (0, 50] (got ${b.haltDdPct})`);
   if (!(b.stopSlippage >= 0 && b.stopSlippage <= 0.01)) throw new Error(`SWING_STOP_SLIPPAGE must be in [0, 0.01] (got ${b.stopSlippage})`);
+  if (!(b.pyramidR >= 0 && b.pyramidR <= 10)) throw new Error(`SWING_PYRAMID_R must be in [0, 10] (0 = off) (got ${b.pyramidR})`);
+  if (b.pyramidR > 0) {
+    if (!(b.pyramidRiskPct > 0 && b.pyramidRiskPct <= 2)) throw new Error(`SWING_PYRAMID_RISK_PCT must be in (0, 2] (got ${b.pyramidRiskPct})`);
+    if (!(b.pyramidMax >= 1 && b.pyramidMax <= 3)) throw new Error(`SWING_PYRAMID_MAX must be 1-3 (got ${b.pyramidMax})`);
+    const total = CONFIG.swing.riskPct + b.pyramidRiskPct * b.pyramidMax;
+    if (total > 4) throw new Error(`SWING_RISK_PCT + SWING_PYRAMID_RISK_PCT × SWING_PYRAMID_MAX must be ≤ 4 (got ${total})`);
+  }
 }
 if (CONFIG.strategyMode === "swing" || CONFIG.strategyMode === "swing-book") {
   // Guardrails: the swing trail is only enforced bot-side (checked each run).
@@ -1247,6 +1262,33 @@ export async function runSwingBook() {
       const ns = p.side === "long" ? Math.max(p.stopLossPrice, trail) : Math.min(p.stopLossPrice, trail);
       if (ns !== p.stopLossPrice) console.log(`    Resting stop moved: $${p.stopLossPrice.toFixed(2)} → $${ns.toFixed(2)}`);
       p.stopLossPrice = ns;
+      // Add to a winner
+      const adds = p.adds ?? 0, firstEntry = p.firstEntryPrice ?? p.entryPrice;
+      const gainR = (p.side === "long" ? bar.close - firstEntry : firstEntry - bar.close) / p.riskDist;
+      if (B.pyramidR > 0 && adds < B.pyramidMax && gainR >= B.pyramidR * (adds + 1)) {
+        const dist = p.side === "long" ? price - p.stopLossPrice : p.stopLossPrice - price;
+        const eqA = equityNow();
+        const gross = Object.entries(positions).reduce((a, [s, q]) => a + q.quantity * (mkt[s]?.price ?? q.entryPrice), 0);
+        const capQty = Math.min(eqA * B.maxPosNotional / price - p.quantity, (eqA * B.maxGross - gross) / price);
+        if (!(dist > 0)) { console.log(`    ➕ Add skipped — price is not beyond the stop`); continue; }
+        if (ddPct >= B.haltDdPct) { console.log(`    ➕ Add skipped — drawdown halt`); continue; }
+        let spec;
+        try { spec = await fetchContractSpec(sym); } catch (err) { console.log(`    ➕ Add skipped — contract spec unavailable (${err.message})`); continue; }
+        const raw = Math.min(eqA * (B.pyramidRiskPct / 100) / dist, capQty);
+        const addQty = raw > 0 ? parseFloat((Math.floor(raw / spec.step + 1e-9) * spec.step).toFixed(spec.volumePlace)) : 0;
+        if (!(addQty >= spec.minQty) || addQty * price < spec.minUSDT) { console.log(`    ➕ Add skipped — size ${raw > 0 ? raw.toFixed(4) : 0} below minimum or caps reached`); continue; }
+        const fee = addQty * price * FEE; cash -= fee;
+        const orderId = `PAPER-${now}-${sym}-ADD${adds + 1}`;
+        p.firstEntryPrice = firstEntry;
+        p.entryPrice = (p.entryPrice * p.quantity + price * addQty) / (p.quantity + addQty);
+        p.quantity = parseFloat((p.quantity + addQty).toFixed(spec.volumePlace));
+        p.sizeUSD = p.entryPrice * p.quantity;
+        p.adds = adds + 1;
+        p.addRiskUSD = (p.addRiskUSD ?? 0) + addQty * dist;
+        console.log(`    ➕ ADD #${p.adds} ${sym} — up ${gainR.toFixed(1)}R | +${addQty} @ $${price.toFixed(2)} | add risk $${(addQty * dist).toFixed(2)} to stop $${p.stopLossPrice.toFixed(2)} | now ${p.quantity} @ avg $${p.entryPrice.toFixed(2)}`);
+        log.trades.push({ timestamp: new Date(now).toISOString(), type: "add", symbol: sym, side: p.side === "long" ? "buy" : "sell", quantity: addQty, price, sizeUSD: addQty * price, equity: eqA, addRiskUSD: addQty * dist, stopLossPrice: p.stopLossPrice, gainR, orderPlaced: true, orderId, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
+        writeCsvRow({ symbol: sym, side: (p.side === "long" ? "buy" : "sell").toUpperCase(), quantity: addQty, price, totalUSD: addQty * price, orderId, mode, notes: `${sym} swing-book add #${p.adds} — up ${gainR.toFixed(1)}R | add risk $${(addQty * dist).toFixed(2)} | stop $${p.stopLossPrice.toFixed(2)} | Equity: $${eqA.toFixed(2)}` });
+      }
       continue;
     }
     const canReenter = S.reenter && (bs.lastExitBarStart == null || bar.time > bs.lastExitBarStart);
