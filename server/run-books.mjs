@@ -5,7 +5,7 @@
  * minute instead of whenever the GitHub cron gets round to it) and commits the
  * books' state files back to the repo.
  *
- *   node server/run-books.mjs --books swing-book,swing-book-pyramid [--minutes 340]
+ *   node server/run-books.mjs --books swing-book [--minutes 340]
  *        [--interval 60] [--commit-every 15] [--no-push] [--reset-peak BOOK-ID]
  *
  * Books are defined in books/<name>.env (non-secret config only). The swing
@@ -21,7 +21,7 @@ import { spawnSync, execFileSync } from "child_process";
 import { readFileSync, existsSync, writeFileSync, statSync } from "fs";
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
-const BOOKS = arg("--books", "swing-book,swing-book-pyramid").split(",").map((s) => s.trim()).filter(Boolean);
+const BOOKS = arg("--books", "swing-book").split(",").map((s) => s.trim()).filter(Boolean);
 const MINUTES = parseFloat(arg("--minutes", "340"));
 const INTERVAL = parseFloat(arg("--interval", "60")) * 1000;
 const COMMIT_EVERY = parseFloat(arg("--commit-every", "15")) * 60e3;

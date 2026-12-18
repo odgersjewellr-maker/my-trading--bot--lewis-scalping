@@ -11,13 +11,14 @@ name: Swing book runner (every minute)
 # Free for public repositories. The same script runs on Render or a VPS; only
 # one runner may drive a book at a time.
 #
-# Books (config in books/*.env, PAPER only, public market data only, so no
-# exchange keys are passed to this workflow):
+# Book (config in books/swing-book.env, PAPER only, public market data only,
+# so no exchange keys are passed to this workflow):
 #   SWING-BOOK      SOL+ETH, 2% risk, stop 3x ATR, trail 5x ATR
-#   SWING-BOOK-PYR  same, 1.5% risk + one 1.5% add once a trade is up 2R
+# books/swing-book-pyramid.env (1.5% + one 1.5% add at +2R) is kept but not run;
+# add it to --books to run it alongside.
 #
-# Drawdown halt: a book 35% below its peak stops opening trades until someone
-# reviews it and runs this workflow manually with reset_peak set to that book.
+# Drawdown halt: the book stops opening trades 35% below its peak until someone
+# reviews it and runs this workflow manually with reset_peak = SWING-BOOK.
 
 on:
   schedule:
@@ -27,7 +28,7 @@ on:
       reset_peak:
         description: "Reset one book's peak equity (clears its 35% drawdown halt) — only after review"
         type: choice
-        options: [none, SWING-BOOK, SWING-BOOK-PYR]
+        options: [none, SWING-BOOK]
         default: none
 
 permissions:
@@ -54,6 +55,6 @@ jobs:
         env:
           RESET: ${{ github.event_name == 'workflow_dispatch' && inputs.reset_peak || 'none' }}
         run: |
-          ARGS="--books swing-book,swing-book-pyramid --minutes 340"
+          ARGS="--books swing-book --minutes 340"
           if [ "$RESET" != "none" ]; then ARGS="$ARGS --reset-peak $RESET"; fi
           node server/run-books.mjs $ARGS
