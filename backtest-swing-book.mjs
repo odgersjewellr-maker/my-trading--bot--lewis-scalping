@@ -33,6 +33,7 @@ const SYMS = arg("--symbols", "SOLUSDT,ETHUSDT").split(",");
 const RISK = parseFloat(arg("--risk", "2")) / 100;
 const FUNDING = !process.argv.includes("--no-funding");
 // --pyramid R,riskPct,max   e.g. --pyramid 2,1.5,1 : add riskPct% (to the current stop) once up R×initial stop
+const TRAIL = arg("--trail", "chandelier"); // see trailStop()
 const PYR = arg("--pyramid") ? (([r, k, m]) => ({ r: +r, risk: +k / 100, max: +(m ?? 1) }))(arg("--pyramid").split(",")) : null;
 const H1 = 36e5, H4 = 144e5, CACHE = ".backtest-cache";
 const P = { stop: 3, trail: 5, ema: 200, perPos: 1, gross: 2, haltDd: 0.35, slip: 0.0005, fee: 0.0008 };
@@ -79,8 +80,29 @@ async function prep(sym) {
   const ind = B.map((b, j) => { if (j < 300) return null; const w = B.slice(Math.max(0, j - 499), j + 1); return { state: calcNKB(w).state, atr: calcATR(w, 14) }; });
   const k = 2 / (P.ema + 1); let e = B[0].close;
   const ema = B.map((b, j) => (e = j ? b.close * k + e * (1 - k) : b.close, j < P.ema ? null : e));
+  const emaN = {}; // EMA(N) of 4H closes, for MA-anchored trails
+  for (const N of [10, 20, 50]) { const kk = 2 / (N + 1); let v = B[0].close; emaN[N] = B.map((b, j) => (v = j ? b.close * kk + v * (1 - kk) : b.close, j < N ? null : v)); }
+  const atrAvg = ind.map((x, j) => { if (j < 400 || !x) return null; let s = 0, n = 0; for (let i = j - 99; i <= j; i++) if (ind[i]) { s += ind[i].atr; n++; } return s / n; });
   const F = FUNDING ? await funding(sym) : new Map();
-  return { sym, F, B, ind, ema, H, j4: new Map(B.map((b, j) => [b.time, j])), h1: new Map(H.map((x, i) => [x[0], i])), lastT: H.at(-1)[0] };
+  return { sym, F, B, ind, ema, emaN, atrAvg, H, j4: new Map(B.map((b, j) => [b.time, j])), h1: new Map(H.map((x, i) => [x[0], i])), lastT: H.at(-1)[0] };
+}
+
+// Trailing-stop level for a position on 4H candle j. Modes:
+//   chandelier (default)   best close ∓ P.trail × ATR
+//   ma:N:k                 EMA(N) ∓ k × ATR
+//   tight:N:k / loose:N:k  tighter / looser of the chandelier and the MA trail
+//   vol:a                  chandelier with its ATR multiple × (ATR / 100-bar avg ATR)^a, clamped 0.6–1.6
+function trailStop(mode = "chandelier", D, j, p, atr) {
+  const s = p.side, ch = p.best - s * P.trail * atr;
+  const [kind, a1, a2] = mode.split(":");
+  if (kind === "chandelier") return ch;
+  if (kind === "vol") { const r = D.atrAvg[j] ? atr / D.atrAvg[j] : 1; const m = Math.min(1.6, Math.max(0.6, Math.pow(r, +a1))); return p.best - s * P.trail * m * atr; }
+  const m = D.emaN[+a1][j]; if (m == null) return ch;
+  const ma = m - s * +a2 * atr;
+  if (kind === "ma") return ma;
+  if (kind === "tight") return s === 1 ? Math.max(ch, ma) : Math.min(ch, ma);
+  if (kind === "loose") return s === 1 ? Math.min(ch, ma) : Math.max(ch, ma);
+  throw new Error(`unknown trail mode ${mode}`);
 }
 
 function run(U, o) {
@@ -110,7 +132,7 @@ function run(U, o) {
         const flipped = ps != null && state !== 0 && state !== ps; prev.set(D, state);
         const p = pos.get(D);
         if (p) {
-          p.best = p.side === 1 ? Math.max(p.best, close) : Math.min(p.best, close); const ns = p.side === 1 ? p.best - P.trail * atr : p.best + P.trail * atr; p.stop = p.side === 1 ? Math.max(p.stop, ns) : Math.min(p.stop, ns);
+          p.best = p.side === 1 ? Math.max(p.best, close) : Math.min(p.best, close); const ns = trailStop(o.trailMode, D, j, p, atr); p.stop = p.side === 1 ? Math.max(p.stop, ns) : Math.min(p.stop, ns);
           const pyr = o.pyramid;
           if (pyr && p.adds < pyr.max && (close - p.first) * p.side >= pyr.r * (p.adds + 1) * p.sd0 && (close - p.stop) * p.side > 0 && 1 - eqNow / peak < P.haltDd) {
             let gross = 0; for (const [, q] of pos) gross += q.last * q.qty;
@@ -155,19 +177,30 @@ function bootstrap(rets, n = 5000) {
 }
 
 const U = []; for (const s of SYMS) U.push(await prep(s));
+if (process.argv.includes("--trail-grid")) { // hybrid volatility / moving-average trails, chosen on 2021-24
+  const modes = ["chandelier"];
+  for (const N of [10, 20, 50]) for (const k of [0.5, 1, 2, 3]) modes.push(`ma:${N}:${k}`, `tight:${N}:${k}`, `loose:${N}:${k}`);
+  for (const a of [0.5, 1, -0.5]) modes.push(`vol:${a}`);
+  const rows = modes.map((m) => ({ m, is: run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk: RISK, pyramid: PYR, trailMode: m }), oos: run(U, { start: "2025-01-01", risk: RISK, pyramid: PYR, trailMode: m }) }));
+  rows.sort((a, b) => b.is.cagr / Math.max(1, b.is.maxDD) - a.is.cagr / Math.max(1, a.is.maxDD));
+  const f = (r) => `${r.cagr.toFixed(0).padStart(4)}%/${r.maxDD.toFixed(0).padStart(2)}% Sh ${r.sharpe.toFixed(2)} PF ${r.pf.toFixed(2)} ${String(r.trades).padStart(3)}tr`;
+  console.log(`Trail modes, risk ${(RISK * 100).toFixed(1)}%${PYR ? " + pyramid" : ""}, ranked by in-sample CAGR/maxDD (2021-24 | 2025+):`);
+  for (const r of rows) console.log(`  ${r.m.padEnd(14)} IS ${f(r.is)}  | OOS ${f(r.oos)}${r.m === "chandelier" ? "   <- current" : ""}`);
+  process.exit(0);
+}
 if (arg("--from")) { // one custom window, e.g. --from 2026-07-02 --to 2026-12-17T21:00:00Z
-  const r = run(U, { start: arg("--from"), end: arg("--to"), risk: RISK, pyramid: PYR });
+  const r = run(U, { start: arg("--from"), end: arg("--to"), risk: RISK, pyramid: PYR, trailMode: TRAIL });
   console.log(`${SYMS.join("+")} ${arg("--from")} → ${arg("--to") ?? "now"}, risk ${(RISK * 100).toFixed(1)}%:`, fmt(r));
   process.exit(0);
 }
 const risks = process.argv.includes("--table") ? [0.01, 0.015, 0.02, 0.03, 0.05] : [RISK];
 for (const risk of risks) {
-  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}${PYR ? `, add ${(PYR.risk * 100).toFixed(1)}% at +${PYR.r}R (max ${PYR.max})` : ""}`);
-  const full = run(U, { start: "2021-01-01", risk, pyramid: PYR });
+  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills, funding ${FUNDING ? "on" : "off"}${PYR ? `, add ${(PYR.risk * 100).toFixed(1)}% at +${PYR.r}R (max ${PYR.max})` : ""}, trail ${TRAIL}`);
+  const full = run(U, { start: "2021-01-01", risk, pyramid: PYR, trailMode: TRAIL });
   console.log("  full 2021+          :", fmt(full));
-  console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk, pyramid: PYR })));
-  console.log("  out-of-sample 2025+ :", fmt(run(U, { start: "2025-01-01", risk, pyramid: PYR })));
-  let ys = "  years:"; for (let y = 2021; y <= new Date().getUTCFullYear(); y++) ys += ` ${y} ${run(U, { start: `${y}-01-01`, end: `${y}-12-31T23:00:00Z`, risk, pyramid: PYR }).cagr.toFixed(0)}%`;
+  console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk, pyramid: PYR, trailMode: TRAIL })));
+  console.log("  out-of-sample 2025+ :", fmt(run(U, { start: "2025-01-01", risk, pyramid: PYR, trailMode: TRAIL })));
+  let ys = "  years:"; for (let y = 2021; y <= new Date().getUTCFullYear(); y++) ys += ` ${y} ${run(U, { start: `${y}-01-01`, end: `${y}-12-31T23:00:00Z`, risk, pyramid: PYR, trailMode: TRAIL }).cagr.toFixed(0)}%`;
   console.log(ys);
   console.log("  " + bootstrap(full.rets));
 }
