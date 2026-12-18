@@ -1,0 +1,103 @@
+name: Swing book (SOL + ETH, one account)
+
+# One shared $1000 PAPER account trading the 4H NKB swing rules on SOL and ETH
+# (STRATEGY_MODE=swing-book, bot.js runSwingBook). Stops are modelled as
+# resting exchange stop orders: any 1m wick that touches one fills it at the
+# stop (or the gap open) minus 0.05% slippage. Initial stop 3x ATR(4H), trail
+# 5x ATR(4H) from the best 4H close, EMA(200, 4H) side only, 2% risk per trade,
+# each position <= 1x equity, book <= 2x, no new entries 35% below peak.
+#
+# backtest-swing-book.mjs (2021-26, 0.08%/side): $1000 -> ~$24.9k, CAGR 71%,
+# max DD 29%, every calendar year positive; out-of-sample 2025-26 CAGR 59% /
+# DD 24% / Sharpe 1.32. 3% and 5% risk hit the 35% halt in backtest.
+# The bot's own code replayed over 2026: $1000 -> $1982 vs backtest $1964.
+# bot.js refuses STRATEGY_MODE=swing-book with PAPER_TRADING=false.
+#
+# Drawdown halt: once the book is 35% below its peak it stops opening trades
+# and stays stopped (a flat book can't recover). After reviewing, run this
+# workflow manually with reset_peak = true to clear it; the reset is logged.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      reset_peak:
+        description: "Reset peak equity to current equity (clears the 35% drawdown halt) — only after review"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  run-swing-book:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: run-bot-SWING-BOOK
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - run: npm install
+
+      - name: Write .env
+        run: |
+          cat <<EOF > .env
+          BITGET_API_KEY=${{ secrets.BITGET_API_KEY }}
+          BITGET_SECRET_KEY=${{ secrets.BITGET_SECRET_KEY }}
+          BITGET_PASSPHRASE=${{ secrets.BITGET_PASSPHRASE }}
+          BITGET_BASE_URL=https://api.bitget.com
+          TRADE_MODE=futures
+          LEVERAGE=1
+          PORTFOLIO_VALUE_USD=1000
+          MAX_TRADES_PER_DAY=0
+          SYMBOL=SOLUSDT
+          INSTANCE_ID=SWING-BOOK
+          PAPER_TRADING=true
+          PAPER_FEE_RATE=0.0008
+          STRATEGY_MODE=swing-book
+          SWING_SYMBOLS=SOLUSDT,ETHUSDT
+          SWING_TIMEFRAME=4H
+          SWING_RISK_PCT=2
+          SWING_STOP_ATR=3
+          SWING_TRAIL_ATR=5
+          SWING_TREND_EMA=200
+          SWING_REENTER=true
+          SWING_MAX_POS_NOTIONAL=1
+          SWING_MAX_GROSS=2
+          SWING_HALT_DD_PCT=35
+          SWING_STOP_SLIPPAGE=0.0005
+          SWING_RESET_PEAK=${{ github.event_name == 'workflow_dispatch' && inputs.reset_peak && 'true' || 'false' }}
+          EOF
+
+      - name: Run bot
+        run: node bot.js
+
+      - name: Persist state back to repo
+        run: |
+          rm -f .env
+          git config user.name "trading-bot"
+          git config user.email "actions@users.noreply.github.com"
+          for f in position-SWING-BOOK.json trades-SWING-BOOK.csv safety-check-log-SWING-BOOK.json nkb-state-SWING-BOOK.json portfolio-SWING-BOOK.json; do
+            [ -f "$f" ] && git add "$f"
+          done
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "SWING-BOOK run $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for i in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push rejected (attempt $i) — rebasing onto latest ${{ github.ref_name }}..."
+            git fetch origin ${{ github.ref_name }}
+            git rebase origin/${{ github.ref_name }}
+            sleep $((i * 2))
+          done
+          echo "::error::git push failed after retries"
+          exit 1

@@ -1,0 +1,125 @@
+/**
+ * Swing-book backtest — mirrors runSwingBook() in bot.js (STRATEGY_MODE=swing-book).
+ *
+ *   node backtest-swing-book.mjs                       SOL+ETH, 2% risk (the book's settings)
+ *   node backtest-swing-book.mjs --risk 1              another risk % per trade
+ *   node backtest-swing-book.mjs --symbols SOLUSDT,ETHUSDT,BTCUSDT
+ *   node backtest-swing-book.mjs --table               risk 1-5% table with 2-year bootstrap odds
+ *
+ * One shared account. NKB on CLOSED 4H candles; EMA(200, 4H) side only; enter on
+ * a state flip or re-enter while the state holds (not on the exit candle); initial
+ * stop 3×ATR(14, 4H); chandelier trail 5×ATR from the best 4H close, moved on 4H
+ * closes. Stops are RESTING orders: any 1H wick that touches one fills it at the
+ * stop, or at the open if price gapped through, minus 0.05% slippage. Position
+ * notional ≤ 1× equity, book ≤ 2×; no new entries 35% below peak equity (in the
+ * bot that halt holds until a person resets it, so here it ends the run). Risk is a
+ * % of mark-to-market equity. 0.08% cost per side. No funding costs modelled.
+ *
+ * Settings chosen on 2021–2024 (in-sample), checked on 2025+ (out-of-sample).
+ * Data: Binance spot klines (data-api.binance.vision), cached in .backtest-cache/.
+ */
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+process.env.NKB_KERNEL = "gaussian"; process.env.NKB_BAND_MULT = "3.0"; process.env.NKB_BANDWIDTH = "6.0";
+process.env.STRATEGY_MODE = "scalp"; process.env.PAPER_TRADING = "true"; // keep bot.js load-time guards neutral
+const { calcNKB, calcATR } = await import("./bot.js");
+
+const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d; };
+const SYMS = arg("--symbols", "SOLUSDT,ETHUSDT").split(",");
+const RISK = parseFloat(arg("--risk", "2")) / 100;
+const H1 = 36e5, H4 = 144e5, CACHE = ".backtest-cache";
+const P = { stop: 3, trail: 5, ema: 200, perPos: 1, gross: 2, haltDd: 0.35, slip: 0.0005, fee: 0.0008 };
+
+async function klines(sym, iv) {
+  if (!existsSync(CACHE)) mkdirSync(CACHE);
+  const file = `${CACHE}/${sym}-${iv}-ohlcv.json`, step = { "1h": H1, "4h": H4 }[iv];
+  const out = existsSync(file) ? JSON.parse(readFileSync(file)) : [];
+  let t = out.length ? out.at(-1)[0] + step : Date.parse("2020-06-01");
+  while (t < Date.now()) {
+    const r = await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000&startTime=${t}`);
+    if (!r.ok) throw new Error(`Binance klines ${r.status}`);
+    const k = await r.json(); if (!k.length) break;
+    for (const x of k) if (x[0] + step <= Date.now()) out.push([x[0], +x[1], +x[2], +x[3], +x[4], +x[5]]);
+    t = k.at(-1)[0] + step;
+  }
+  writeFileSync(file, JSON.stringify(out));
+  return out; // [time, open, high, low, close, volume]
+}
+
+async function prep(sym) {
+  const raw = await klines(sym, "4h"), H = await klines(sym, "1h");
+  const B = raw.map((k) => ({ time: k[0], open: k[1], high: k[2], low: k[3], close: k[4], volume: k[5] })); // NKB is volume-weighted
+  const ind = B.map((b, j) => { if (j < 300) return null; const w = B.slice(Math.max(0, j - 499), j + 1); return { state: calcNKB(w).state, atr: calcATR(w, 14) }; });
+  const k = 2 / (P.ema + 1); let e = B[0].close;
+  const ema = B.map((b, j) => (e = j ? b.close * k + e * (1 - k) : b.close, j < P.ema ? null : e));
+  return { sym, B, ind, ema, H, j4: new Map(B.map((b, j) => [b.time, j])), h1: new Map(H.map((x, i) => [x[0], i])), lastT: H.at(-1)[0] };
+}
+
+function run(U, o) {
+  const start = Date.parse(o.start), end = Math.min(Date.parse(o.end ?? "2100-01-01"), Math.min(...U.map((D) => D.lastT)));
+  let cash = 1000, peak = 1000, maxDD = 0, t = 0, halted = null;
+  const pos = new Map(), lastExit = new Map(), prev = new Map(), trades = [], daily = [];
+  const px = (D) => { const i = D.h1.get(t); return i == null ? null : D.H[i][4]; };
+  const m2m = () => { let u = 0; for (const [D, p] of pos) u += ((px(D) ?? p.last) - p.entry) * p.qty * p.side; return cash + u; };
+  const exit = (D, fill) => { const p = pos.get(D); const pnl = (fill - p.entry) * p.qty * p.side - fill * p.qty * P.fee; cash += pnl; p.net += pnl; trades.push({ sym: D.sym, R: p.net / p.risk, net: p.net, t: p.t, exitT: t }); pos.delete(D); lastExit.set(D, Math.floor(t / H4) * H4); };
+  for (t = start; t <= end; t += H1) {
+    for (const [D, p] of [...pos]) { // resting stops on the 1H bar starting at t
+      const i = D.h1.get(t); if (i == null) continue;
+      const [, op, hi, lo, cl] = D.H[i]; p.last = cl;
+      if (p.side === 1 && lo <= p.stop) exit(D, Math.min(p.stop, op) * (1 - P.slip));
+      else if (p.side === -1 && hi >= p.stop) exit(D, Math.max(p.stop, op) * (1 + P.slip));
+    }
+    if ((t + H1) % H4 === 0) { // a 4H candle just closed
+      const t4 = t + H1 - H4, eqNow = m2m(), cands = [];
+      for (const D of U) {
+        const j = D.j4.get(t4); if (j == null || !D.ind[j]) continue;
+        const { state, atr } = D.ind[j], close = D.B[j].close, ps = prev.get(D);
+        const flipped = ps != null && state !== 0 && state !== ps; prev.set(D, state);
+        const p = pos.get(D);
+        if (p) { p.best = p.side === 1 ? Math.max(p.best, close) : Math.min(p.best, close); const ns = p.side === 1 ? p.best - P.trail * atr : p.best + P.trail * atr; p.stop = p.side === 1 ? Math.max(p.stop, ns) : Math.min(p.stop, ns); continue; }
+        const want = (flipped || t4 > (lastExit.get(D) ?? -1)) ? state : 0;
+        if (!want || D.ema[j] == null || (want === 1 ? close <= D.ema[j] : close >= D.ema[j])) continue;
+        cands.push({ D, want, atr, close });
+      }
+      if (cands.length && 1 - eqNow / peak >= P.haltDd && !halted) halted = new Date(t).toISOString().slice(0, 10);
+      for (const c of cands) {
+        if (halted) break;
+        let gross = 0; for (const [, p] of pos) gross += p.last * p.qty;
+        const room = eqNow * P.gross - gross; if (room <= eqNow * 0.02) break;
+        const sd = P.stop * c.atr, qty = Math.min(eqNow * o.risk / sd, eqNow * P.perPos / c.close, room / c.close);
+        cash -= qty * c.close * P.fee;
+        pos.set(c.D, { side: c.want, entry: c.close, qty, stop: c.want === 1 ? c.close - sd : c.close + sd, best: c.close, risk: qty * sd, net: -qty * c.close * P.fee, last: c.close, t });
+      }
+    }
+    const eq = m2m(); peak = Math.max(peak, eq); maxDD = Math.max(maxDD, 1 - eq / peak);
+    if ((t + H1) % 864e5 === 0) daily.push(eq);
+  }
+  const fin = m2m(), yrs = (end - start) / (365.25 * 864e5);
+  const rets = daily.slice(1).map((v, i) => v / daily[i] - 1), mu = rets.reduce((a, b) => a + b, 0) / rets.length;
+  const sdv = Math.sqrt(rets.reduce((a, b) => a + (b - mu) ** 2, 0) / rets.length);
+  const w = trades.filter((x) => x.net > 0), l = trades.filter((x) => x.net <= 0);
+  return { fin, cagr: (Math.pow(fin / 1000, 1 / yrs) - 1) * 100, maxDD: maxDD * 100, sharpe: (mu / sdv) * Math.sqrt(365), trades: trades.length, win: (100 * w.length) / Math.max(1, trades.length),
+    pf: w.reduce((a, x) => a + x.net, 0) / Math.max(1e-9, -l.reduce((a, x) => a + x.net, 0)), rets, halted };
+}
+const fmt = (r) => `$1000→$${r.fin.toFixed(0).padStart(6)}  CAGR ${r.cagr.toFixed(0).padStart(4)}%  maxDD ${r.maxDD.toFixed(0).padStart(2)}%  Sharpe ${r.sharpe.toFixed(2)}  PF ${r.pf.toFixed(2)}  ${r.trades}tr win ${r.win.toFixed(0)}%${r.halted ? `  ** HALTED ${r.halted} (35% below peak) **` : ""}`;
+
+// 2-year block bootstrap (30-day blocks) of the full-period daily returns
+function bootstrap(rets, n = 5000) {
+  let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const ends = [], dds = [];
+  for (let k = 0; k < n; k++) { let eq = 1000, pk = 1000, dd = 0; for (let d = 0; d < 730; d += 30) { const s = Math.floor(rnd() * (rets.length - 30)); for (let i = 0; i < 30; i++) { eq *= 1 + rets[s + i]; pk = Math.max(pk, eq); dd = Math.max(dd, 1 - eq / pk); } } ends.push(eq); dds.push(dd); }
+  ends.sort((a, b) => a - b);
+  return `2y: median $${ends[n >> 1].toFixed(0)}, p10 $${ends[Math.floor(n * 0.1)].toFixed(0)}, P(DD>30%) ${((100 * dds.filter((x) => x > 0.3).length) / n).toFixed(0)}%, P(DD>50%) ${((100 * dds.filter((x) => x > 0.5).length) / n).toFixed(0)}%`;
+}
+
+const U = []; for (const s of SYMS) U.push(await prep(s));
+const risks = process.argv.includes("--table") ? [0.01, 0.015, 0.02, 0.03, 0.05] : [RISK];
+for (const risk of risks) {
+  console.log(`\n${SYMS.join("+")} swing book — risk ${(risk * 100).toFixed(1)}%/trade, stop ${P.stop}×ATR, trail ${P.trail}×ATR, resting-stop fills`);
+  const full = run(U, { start: "2021-01-01", risk });
+  console.log("  full 2021+          :", fmt(full));
+  console.log("  in-sample 2021-24   :", fmt(run(U, { start: "2021-01-01", end: "2024-12-31T23:00:00Z", risk })));
+  console.log("  out-of-sample 2025+ :", fmt(run(U, { start: "2025-01-01", risk })));
+  let ys = "  years:"; for (let y = 2021; y <= new Date().getUTCFullYear(); y++) ys += ` ${y} ${run(U, { start: `${y}-01-01`, end: `${y}-12-31T23:00:00Z`, risk }).cagr.toFixed(0)}%`;
+  console.log(ys);
+  console.log("  " + bootstrap(full.rets));
+}
