@@ -1,0 +1,38 @@
+{
+  "positions": {
+    "SOLUSDT": {
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "entryPrice": 57.435,
+      "quantity": 4.4,
+      "sizeUSD": 252.71400000000003,
+      "stopLossPrice": 61.90242857142857,
+      "riskDist": 4.467428571428573,
+      "riskUSD": 19.65668571428572,
+      "bestClose": 57.435,
+      "openedAt": "2026-12-18T20:38:05.118Z",
+      "lastCheck": 1797629165062,
+      "lastFunding": 1797626285118,
+      "fundingPaid": 0,
+      "orderId": "PAPER-1797626285118-SOLUSDT",
+      "mode": "swing-book"
+    },
+    "ETHUSDT": {
+      "symbol": "ETHUSDT",
+      "side": "short",
+      "entryPrice": 1498.74,
+      "quantity": 0.15,
+      "sizeUSD": 224.811,
+      "stopLossPrice": 1630.2814285714287,
+      "riskDist": 131.54142857142864,
+      "riskUSD": 19.731214285714294,
+      "bestClose": 1498.74,
+      "openedAt": "2026-12-18T20:38:05.118Z",
+      "lastCheck": 1797629165062,
+      "lastFunding": 1797626285118,
+      "fundingPaid": 0,
+      "orderId": "PAPER-1797626285118-ETHUSDT",
+      "mode": "swing-book"
+    }
+  }
+}
