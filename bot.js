@@ -429,8 +429,9 @@ if (CONFIG.strategyMode === "swing-book") {
   if (!(b.momAtr >= 0 && b.momAtr <= 10)) throw new Error(`SWING_MOM_ATR must be in [0, 10] (got ${b.momAtr})`);
   if (!(b.momHi >= 1 && b.momHi <= 1.5)) throw new Error(`SWING_MOM_HI must be in [1, 1.5] (got ${b.momHi})`);
   if (!(b.momLo >= 0.5 && b.momLo <= 1)) throw new Error(`SWING_MOM_LO must be in [0.5, 1] (got ${b.momLo})`);
-  // Per-trade risk can never exceed 2% of equity, momentum boost included.
-  if (CONFIG.swing.riskPct * b.momHi > 2 + 1e-9) throw new Error(`SWING_RISK_PCT × SWING_MOM_HI must be ≤ 2 (got ${CONFIG.swing.riskPct * b.momHi})`);
+  // Per-trade risk can never exceed 2.7% of equity, momentum boost included
+  // (cap raised from 2% by the owner for momentum-confirmed entries, 2026-12-18).
+  if (CONFIG.swing.riskPct * b.momHi > 2.7 + 1e-9) throw new Error(`SWING_RISK_PCT × SWING_MOM_HI must be ≤ 2.7 (got ${CONFIG.swing.riskPct * b.momHi})`);
 }
 if (CONFIG.strategyMode === "swing" || CONFIG.strategyMode === "swing-book") {
   // Guardrails: the swing trail is only enforced bot-side (checked each run).
