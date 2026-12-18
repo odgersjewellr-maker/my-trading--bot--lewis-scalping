@@ -1,0 +1,96 @@
+name: ETH swing book
+
+# ETH copy of the SOL swing book (sol-swing.yml): same rules, separate PAPER
+# book with its own state files. Signals on CLOSED 4H candles, initial stop 3x
+# ATR(4H), chandelier trail 3x ATR(4H) from the best 4H close, EMA(200, 4H)
+# side only, re-enters while the trend holds, risks 1% of the book per trade.
+#
+# Why ETH: running SOL and ETH as two 1%-risk books diversifies (daily book
+# returns ~0.46 correlated). backtest-swing.mjs ETHUSDT (stops filled at the
+# 15m close, 0.08%/side): in-sample 2021-24 CAGR 13% / max DD 13%;
+# out-of-sample 2025-26 CAGR 17% / DD 10%. Portfolio test, SOL+ETH at 1% each:
+# 2025-26 CAGR ~35% / DD ~14% / Sharpe ~1.45 vs SOL alone 17% / 11% / 1.34.
+# Ranking coins by "strength" (momentum rotation) and strength-scaled sizing
+# were tested and rejected: strong in 2021-24, failed out-of-sample.
+# bot.js refuses STRATEGY_MODE=swing with PAPER_TRADING=false.
+# Also records a market snapshot each run (record-market.mjs).
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  run-eth-swing:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: run-bot-ETHUSDT-SWING
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - run: npm install
+
+      - name: Write .env
+        run: |
+          cat <<EOF > .env
+          BITGET_API_KEY=${{ secrets.BITGET_API_KEY }}
+          BITGET_SECRET_KEY=${{ secrets.BITGET_SECRET_KEY }}
+          BITGET_PASSPHRASE=${{ secrets.BITGET_PASSPHRASE }}
+          BITGET_BASE_URL=https://api.bitget.com
+          TRADE_MODE=futures
+          LEVERAGE=1
+          PORTFOLIO_VALUE_USD=1000
+          MAX_TRADES_PER_DAY=0
+          SYMBOL=ETHUSDT
+          INSTANCE_ID=ETHUSDT-SWING
+          PAPER_TRADING=true
+          PAPER_FEE_RATE=0.0008
+          STRATEGY_MODE=swing
+          SWING_TIMEFRAME=4H
+          SWING_RISK_PCT=1
+          SWING_STOP_ATR=3
+          SWING_TRAIL_ATR=3
+          SWING_TREND_EMA=200
+          SWING_REENTER=true
+          EOF
+
+      - name: Run bot
+        run: node bot.js
+
+      # Order-book / positioning snapshot for future backtests (BitGet keeps no
+      # depth history). Read-only; can never affect trading or fail the run.
+      - name: Record market snapshot
+        continue-on-error: true
+        run: SYMBOL=ETHUSDT node record-market.mjs
+
+      - name: Persist state back to repo
+        run: |
+          rm -f .env
+          git config user.name "trading-bot"
+          git config user.email "actions@users.noreply.github.com"
+          for f in position-ETHUSDT-SWING.json trades-ETHUSDT-SWING.csv safety-check-log-ETHUSDT-SWING.json nkb-state-ETHUSDT-SWING.json portfolio-ETHUSDT-SWING.json market-snapshots-ETHUSDT.jsonl; do
+            [ -f "$f" ] && git add "$f"
+          done
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "ETH-SWING run $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for i in 1 2 3 4 5; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push rejected (attempt $i) — rebasing onto latest ${{ github.ref_name }}..."
+            git fetch origin ${{ github.ref_name }}
+            git rebase origin/${{ github.ref_name }}
+            sleep $((i * 2))
+          done
+          echo "::error::git push failed after retries"
+          exit 1
