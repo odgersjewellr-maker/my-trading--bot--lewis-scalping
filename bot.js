@@ -160,6 +160,15 @@ export const CONFIG = {
     pyramidR:       parseFloat(process.env.SWING_PYRAMID_R || "0"),
     pyramidRiskPct: parseFloat(process.env.SWING_PYRAMID_RISK_PCT || "1"),
     pyramidMax:     parseInt(process.env.SWING_PYRAMID_MAX || "1", 10),
+    // Momentum sizing (off while both multipliers are 1): at entry, if the last
+    // SWING_MOM_BARS closed candles moved ≥ SWING_MOM_ATR × ATR in the trade's
+    // direction, risk SWING_RISK_PCT × SWING_MOM_HI, otherwise × SWING_MOM_LO.
+    // From a profile of all 478 backtest trades (2021–26): entries with momentum
+    // behind them averaged far more R, in-sample and out-of-sample, on both coins.
+    momBars:        parseInt(process.env.SWING_MOM_BARS || "6", 10),
+    momAtr:         parseFloat(process.env.SWING_MOM_ATR || "1"),
+    momHi:          parseFloat(process.env.SWING_MOM_HI || "1"),
+    momLo:          parseFloat(process.env.SWING_MOM_LO || "1"),
   },
   maxTradeSizeUSD: parseFloat(process.env.MAX_TRADE_SIZE_USD || "5000"),
   maxTradesPerDay: parseInt(process.env.MAX_TRADES_PER_DAY || "3"),
@@ -416,6 +425,13 @@ if (CONFIG.strategyMode === "swing-book") {
     const total = CONFIG.swing.riskPct + b.pyramidRiskPct * b.pyramidMax;
     if (total > 4) throw new Error(`SWING_RISK_PCT + SWING_PYRAMID_RISK_PCT × SWING_PYRAMID_MAX must be ≤ 4 (got ${total})`);
   }
+  if (!(b.momBars >= 1 && b.momBars <= 50)) throw new Error(`SWING_MOM_BARS must be 1-50 (got ${b.momBars})`);
+  if (!(b.momAtr >= 0 && b.momAtr <= 10)) throw new Error(`SWING_MOM_ATR must be in [0, 10] (got ${b.momAtr})`);
+  if (!(b.momHi >= 1 && b.momHi <= 1.5)) throw new Error(`SWING_MOM_HI must be in [1, 1.5] (got ${b.momHi})`);
+  if (!(b.momLo >= 0.5 && b.momLo <= 1)) throw new Error(`SWING_MOM_LO must be in [0.5, 1] (got ${b.momLo})`);
+  // Per-trade risk can never exceed 2.7% of equity, momentum boost included
+  // (cap raised from 2% by the owner for momentum-confirmed entries, 2026-12-18).
+  if (CONFIG.swing.riskPct * b.momHi > 2.7 + 1e-9) throw new Error(`SWING_RISK_PCT × SWING_MOM_HI must be ≤ 2.7 (got ${CONFIG.swing.riskPct * b.momHi})`);
 }
 if (CONFIG.strategyMode === "swing" || CONFIG.strategyMode === "swing-book") {
   // Guardrails: the swing trail is only enforced bot-side (checked each run).
@@ -1306,7 +1322,10 @@ export async function runSwingBook() {
     const stopDist = S.stopAtr * atr;
     let spec;
     try { spec = await fetchContractSpec(sym); } catch (err) { console.log(`    🚫 Contract spec unavailable (${err.message}) — skipped`); continue; }
-    const rawQty = Math.min(equity * (S.riskPct / 100) / stopDist, equity * B.maxPosNotional / price, room / price);
+    const mom = (bar.close - closed[closed.length - 1 - B.momBars].close) * (side === "long" ? 1 : -1) / atr;
+    const riskMult = mom >= B.momAtr ? B.momHi : B.momLo, riskPct = S.riskPct * riskMult;
+    if (riskMult !== 1) console.log(`    Momentum ${mom.toFixed(2)}×ATR over ${B.momBars} candles ${mom >= B.momAtr ? "≥" : "<"} ${B.momAtr} → risk ${riskPct.toFixed(2)}% (×${riskMult})`);
+    const rawQty = Math.min(equity * (riskPct / 100) / stopDist, equity * B.maxPosNotional / price, room / price);
     // Round DOWN to the contract's size step, like a real order (never more risk than planned)
     const quantity = parseFloat((Math.floor(rawQty / spec.step + 1e-9) * spec.step).toFixed(spec.volumePlace));
     if (!(quantity >= spec.minQty) || quantity * price < spec.minUSDT) { console.log(`    🚫 Size ${rawQty.toFixed(4)} below BitGet minimum (${spec.minQty} / $${spec.minUSDT}) — skipped`); continue; }
@@ -1316,7 +1335,7 @@ export async function runSwingBook() {
     positions[sym] = { symbol: sym, side, entryPrice: price, quantity, sizeUSD, stopLossPrice, riskDist: stopDist, riskUSD, bestClose: price, openedAt: new Date(now).toISOString(), lastCheck: now, lastFunding: now, fundingPaid: 0, orderId, mode: "swing-book" };
     const why = flipped ? `NKB ${S.timeframe} flipped ${side === "long" ? "bullish" : "bearish"}` : `NKB ${S.timeframe} trend ${side === "long" ? "bullish" : "bearish"} (re-entry)`;
     console.log(`    ✅ ${side.toUpperCase()} ${sym} — ${why} | size $${sizeUSD.toFixed(2)} (${(sizeUSD / equity).toFixed(2)}× equity) | risk $${riskUSD.toFixed(2)} | resting stop $${stopLossPrice.toFixed(2)}`);
-    log.trades.push({ timestamp: new Date(now).toISOString(), type: "entry", symbol: sym, side: side === "long" ? "buy" : "sell", quantity, price, sizeUSD, equity, riskUSD, stopLossPrice, nkb, orderPlaced: true, orderId, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
+    log.trades.push({ timestamp: new Date(now).toISOString(), type: "entry", symbol: sym, side: side === "long" ? "buy" : "sell", quantity, price, sizeUSD, equity, riskUSD, riskPct, momentumAtr: mom, stopLossPrice, nkb, orderPlaced: true, orderId, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
     writeCsvRow({ symbol: sym, side: (side === "long" ? "buy" : "sell").toUpperCase(), quantity, price, totalUSD: sizeUSD, orderId, mode, notes: `${sym} swing-book entry — ${why} | risk $${riskUSD.toFixed(2)} | stop $${stopLossPrice.toFixed(2)} | Equity: $${equity.toFixed(2)}` });
   }
 
