@@ -1,14 +1,14 @@
 {
   "side": "short",
-  "entryPrice": 45792.18,
-  "quantity": 0.035144,
-  "sizeUSD": 1609.32037392,
-  "stopLossPrice": 44940.36714285714,
-  "riskDist": 330.81285714285696,
+  "entryPrice": 45669.85,
+  "quantity": 0.035838,
+  "sizeUSD": 1636.7160843,
+  "stopLossPrice": 46101.22142857143,
+  "riskDist": 431.3714285714278,
   "partialTaken": false,
   "realizedPnl": 0,
-  "openedAt": "2026-12-17T16:55:16.667Z",
-  "orderId": "PAPER-1797526516667",
+  "openedAt": "2026-12-18T16:29:16.388Z",
+  "orderId": "PAPER-1797611356388",
   "stopOrderId": null,
   "pyramided": 0
 }
