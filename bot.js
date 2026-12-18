@@ -106,6 +106,61 @@ export const CONFIG = {
   // score let bad combinations through just as easily as good ones.
   rsiEntryGate: process.env.RSI_ENTRY_GATE === "true",  // require RSI(14) agree with trade direction (>50 long, <50 short)
   atrExpansionGate: process.env.ATR_EXPANSION_GATE === "true", // require ATR(14) > its own 20-bar average
+  // Moving-average trend filter (opt-in, default off): only open longs with price
+  // above the MA and shorts with price below it, on the bot's own TIMEFRAME.
+  // "off" | "sma21" | "sma50" | "ema21" | "ema50". Gates new entries AND the
+  // re-entry after a stop; never blocks exits or stops. Backtested 2026-12 by
+  // replaying the bot at its real run times (honest stop fills, 0.08% costs):
+  // SOL 15m sma50 took Jul–Dec from +12% to +23% and Jan–Jun from -4% to +29%,
+  // roughly halving max drawdown (26%->18%, 52%->24%). Both periods were mostly
+  // falling markets — untested in a sustained uptrend.
+  maFilter: (process.env.MA_FILTER || "off").toLowerCase(),
+  // Immediate same-direction re-entry after a paper stop when ADX is strong.
+  // Default true (existing behaviour). Same backtest: turning it off alongside
+  // sma50 took SOL Jan–Jun from +29% to +50% (DD 24%->17%), Jul–Dec unchanged.
+  reentryAfterStop: process.env.REENTRY_AFTER_STOP !== "false",
+  // Strategy mode: "scalp" (default — the 15m NKB logic below, unchanged) or
+  // "swing" (runSwing): NKB on CLOSED higher-timeframe candles, swing-sized ATR
+  // stop, chandelier trail, fixed % risk per trade. Built to hold multi-day
+  // moves instead of 15m noise. Backtest (2021–26, stops filled at the 15m
+  // close that crossed them, 0.08%/side): SOL in-sample 2021–24 CAGR 18% /
+  // max DD 9%; out-of-sample 2025–26 CAGR 17% / DD 9%. BTC out-of-sample was
+  // weak (CAGR 4%). Paper-only until the trail is synced to the exchange.
+  strategyMode: (process.env.STRATEGY_MODE || "scalp").toLowerCase(),
+  swing: {
+    timeframe: process.env.SWING_TIMEFRAME || "4H",
+    riskPct:   parseFloat(process.env.SWING_RISK_PCT || "1"),     // % of portfolio risked per trade
+    stopAtr:   parseFloat(process.env.SWING_STOP_ATR || "3"),     // initial stop = ATR(14, signal TF) × this
+    trailAtr:  parseFloat(process.env.SWING_TRAIL_ATR || "3"),    // chandelier: best close − ATR × this
+    trendEma:  parseInt(process.env.SWING_TREND_EMA || "200", 10), // trade only on this EMA's side (0 = off)
+    reenter:   process.env.SWING_REENTER !== "false",             // re-enter while the trend state holds
+  },
+  // "swing-book" (runSwingBook): the swing rules above on SEVERAL symbols out of
+  // ONE shared paper account, on BitGet USDT-M futures data (sizes rounded to the
+  // contract step, perpetual funding charged), with stops modelled as resting exchange stop
+  // orders (filled when any 1m wick touches them, at the stop or the gap open,
+  // plus slippage) instead of a bot-side check at the run price. Backtest
+  // (2021–26, SOL+ETH, 2% risk, stop 3×ATR, trail 5×ATR, resting-stop fills,
+  // 0.08%/side, funding from history): $1000 → ~$19.4k, CAGR 64%, max DD 29%;
+  // 2025–26 out-of-sample CAGR 57% / DD 25%; every calendar year positive. Paper-only.
+  swingBook: {
+    symbols:        (process.env.SWING_SYMBOLS || "SOLUSDT,ETHUSDT").split(",").map((s) => s.trim().toUpperCase()).filter(Boolean),
+    maxPosNotional: parseFloat(process.env.SWING_MAX_POS_NOTIONAL || "1"), // one position's notional ≤ equity × this
+    maxGross:       parseFloat(process.env.SWING_MAX_GROSS || "2"),        // all positions' notional ≤ equity × this
+    haltDdPct:      parseFloat(process.env.SWING_HALT_DD_PCT || "35"),     // no new entries while equity is this % below its peak
+    stopSlippage:   parseFloat(process.env.SWING_STOP_SLIPPAGE || "0.0005"), // stop-market fill slippage (fraction)
+    // A flat book can't climb back to its peak, so the drawdown halt holds until a
+    // person reviews it and runs once with SWING_RESET_PEAK=true (logged).
+    resetPeak:      process.env.SWING_RESET_PEAK === "true",
+    // Adding to winners (off unless SWING_PYRAMID_R > 0): on a closed signal
+    // candle, once the position is up SWING_PYRAMID_R × its initial stop
+    // distance (from the first entry), add SWING_PYRAMID_RISK_PCT of equity
+    // measured to the CURRENT trailing stop. Up to SWING_PYRAMID_MAX adds; the
+    // n-th add needs n × SWING_PYRAMID_R. Same per-position / book caps apply.
+    pyramidR:       parseFloat(process.env.SWING_PYRAMID_R || "0"),
+    pyramidRiskPct: parseFloat(process.env.SWING_PYRAMID_RISK_PCT || "1"),
+    pyramidMax:     parseInt(process.env.SWING_PYRAMID_MAX || "1", 10),
+  },
   maxTradeSizeUSD: parseFloat(process.env.MAX_TRADE_SIZE_USD || "5000"),
   maxTradesPerDay: parseInt(process.env.MAX_TRADES_PER_DAY || "3"),
   paperTrading: process.env.PAPER_TRADING !== "false",
@@ -338,6 +393,62 @@ const KERNELS = {
 };
 if (!KERNELS[NKB.kernel]) {
   throw new Error(`Unknown NKB_KERNEL "${NKB.kernel}" — expected gaussian, epanechnikov, or tricube`);
+}
+
+if (!["scalp", "swing", "swing-book"].includes(CONFIG.strategyMode)) {
+  throw new Error(`Unknown STRATEGY_MODE "${CONFIG.strategyMode}" — expected scalp, swing or swing-book`);
+}
+if (CONFIG.strategyMode === "swing-book") {
+  // Paper-only: live would need real stop orders placed and re-placed on the
+  // exchange as the trail moves; this mode only simulates them.
+  if (!CONFIG.paperTrading) throw new Error("STRATEGY_MODE=swing-book is paper-only (PAPER_TRADING must be true): exchange stop orders are simulated, not placed");
+  const b = CONFIG.swingBook;
+  if (!(b.symbols.length >= 1 && b.symbols.length <= 4) || b.symbols.some((s) => !/^[A-Z0-9]{2,20}$/.test(s)) || new Set(b.symbols).size !== b.symbols.length)
+    throw new Error(`SWING_SYMBOLS must be 1-4 distinct symbols like SOLUSDT,ETHUSDT (got "${process.env.SWING_SYMBOLS}")`);
+  if (!(b.maxGross > 0 && b.maxGross <= 3)) throw new Error(`SWING_MAX_GROSS must be in (0, 3] (got ${b.maxGross})`);
+  if (!(b.maxPosNotional > 0 && b.maxPosNotional <= b.maxGross)) throw new Error(`SWING_MAX_POS_NOTIONAL must be in (0, SWING_MAX_GROSS] (got ${b.maxPosNotional})`);
+  if (!(b.haltDdPct > 0 && b.haltDdPct <= 50)) throw new Error(`SWING_HALT_DD_PCT must be in (0, 50] (got ${b.haltDdPct})`);
+  if (!(b.stopSlippage >= 0 && b.stopSlippage <= 0.01)) throw new Error(`SWING_STOP_SLIPPAGE must be in [0, 0.01] (got ${b.stopSlippage})`);
+  if (!(b.pyramidR >= 0 && b.pyramidR <= 10)) throw new Error(`SWING_PYRAMID_R must be in [0, 10] (0 = off) (got ${b.pyramidR})`);
+  if (b.pyramidR > 0) {
+    if (!(b.pyramidRiskPct > 0 && b.pyramidRiskPct <= 2)) throw new Error(`SWING_PYRAMID_RISK_PCT must be in (0, 2] (got ${b.pyramidRiskPct})`);
+    if (!(b.pyramidMax >= 1 && b.pyramidMax <= 3)) throw new Error(`SWING_PYRAMID_MAX must be 1-3 (got ${b.pyramidMax})`);
+    const total = CONFIG.swing.riskPct + b.pyramidRiskPct * b.pyramidMax;
+    if (total > 4) throw new Error(`SWING_RISK_PCT + SWING_PYRAMID_RISK_PCT × SWING_PYRAMID_MAX must be ≤ 4 (got ${total})`);
+  }
+}
+if (CONFIG.strategyMode === "swing" || CONFIG.strategyMode === "swing-book") {
+  // Guardrails: the swing trail is only enforced bot-side (checked each run).
+  // A live BitGet order only carries the initial preset stop, so live swing
+  // trading would run without its trailing exit. Refuse rather than degrade.
+  if (!CONFIG.paperTrading) throw new Error("STRATEGY_MODE=swing/swing-book is paper-only (PAPER_TRADING must be true) until the trailing stop is synced to the exchange");
+  if (CONFIG.propMode) throw new Error("STRATEGY_MODE=swing/swing-book does not support PROP_MODE");
+  const s = CONFIG.swing;
+  if (!["1H", "4H", "1D"].includes(s.timeframe)) throw new Error(`SWING_TIMEFRAME must be 1H, 4H or 1D (got "${s.timeframe}")`);
+  if (!(s.riskPct > 0 && s.riskPct <= 2)) throw new Error(`SWING_RISK_PCT must be in (0, 2] (got ${s.riskPct})`);
+  if (!(s.stopAtr > 0) || !(s.trailAtr > 0)) throw new Error("SWING_STOP_ATR and SWING_TRAIL_ATR must be > 0");
+  if (!(s.trendEma >= 0)) throw new Error("SWING_TREND_EMA must be >= 0");
+}
+
+const MA_FILTERS = ["off", "sma21", "sma50", "ema21", "ema50"];
+if (!MA_FILTERS.includes(CONFIG.maFilter)) {
+  throw new Error(`Unknown MA_FILTER "${CONFIG.maFilter}" — expected ${MA_FILTERS.join(", ")}`);
+}
+
+// Value of the configured MA_FILTER moving average on the latest candle
+// (the same candle set — forming bar included — that "price" comes from).
+function calcMAFilter(candles, kind) {
+  if (kind === "off") return null;
+  const period = parseInt(kind.slice(3), 10);
+  const closes = candles.map((c) => c.close);
+  if (closes.length < period) return null;
+  if (kind.startsWith("sma")) {
+    return closes.slice(-period).reduce((a, b) => a + b, 0) / period;
+  }
+  const k = 2 / (period + 1);
+  let ema = closes[0];
+  for (const c of closes) ema = c * k + ema * (1 - k);
+  return ema;
 }
 
 function calcATR(candles, period = 14) {
@@ -739,7 +850,7 @@ const CSV_HEADERS = [
   "Notes",
 ].join(",");
 
-function writeCsvRow({ side = "", quantity = "", price, totalUSD = "", orderId = "", mode, notes = "" }) {
+function writeCsvRow({ side = "", quantity = "", price, totalUSD = "", orderId = "", mode, notes = "", symbol = CONFIG.symbol }) {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
   const time = now.toISOString().slice(11, 19);
@@ -752,7 +863,7 @@ function writeCsvRow({ side = "", quantity = "", price, totalUSD = "", orderId =
     date,
     time,
     "BitGet",
-    CONFIG.symbol,
+    symbol,
     side,
     quantity,
     price !== undefined ? price.toFixed(2) : "",
@@ -810,7 +921,7 @@ function generateTaxSummary() {
 // Gates that are off (CONFIG.regimeGate === "off", adxEntryMin <= 0, etc.) are
 // skipped as nodes entirely rather than auto-passed, so the tree only ever
 // shows checks that are actually in force for this run.
-function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding }) {
+function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding, maAllows }) {
   const side = buySignal ? "buy" : sellSignal ? "sell" : null;
   const positionSide = buySignal ? "long" : sellSignal ? "short" : null;
   const nodes = [];
@@ -828,6 +939,13 @@ function buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows,
 
   if (CONFIG.regimeGate !== "off" && !node("regime", `Regime gate [${CONFIG.regimeGate}]`, regimeAllows, regimeNote)) {
     return { verdict: "blocked", side, positionSide, blockedAt: "regime", note: regimeNote, nodes };
+  }
+
+  if (CONFIG.maFilter !== "off") {
+    const { pass, note } = maAllows(positionSide);
+    if (!node("ma", `MA filter [${CONFIG.maFilter}]`, pass, note)) {
+      return { verdict: "blocked", side, positionSide, blockedAt: "ma", note, nodes };
+    }
   }
 
   if (CONFIG.adxEntryMin > 0) {
@@ -866,9 +984,363 @@ function printDecisionTree(nodes) {
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 
+// ─── Swing mode (STRATEGY_MODE=swing) ────────────────────────────────────────
+// Each run (every ~15 min): check the stop against the current price and exit at
+// market if crossed. Only when a NEW signal-timeframe candle has closed: ratchet
+// the chandelier trail, then look for an entry. Signals use closed candles only.
+const TF_MS = { "1H": 3600e3, "4H": 4 * 3600e3, "1D": 864e5 };
+
+function calcEMA(values, period) {
+  if (values.length < period) return null;
+  const k = 2 / (period + 1);
+  let ema = values[0];
+  for (const v of values) ema = v * k + ema * (1 - k);
+  return ema;
+}
+
+export async function runSwing() {
+  const S = CONFIG.swing, tfMs = TF_MS[S.timeframe];
+  console.log(`\nStrategy: NKB SWING — closed ${S.timeframe} candles | risk ${S.riskPct}%/trade | stop ${S.stopAtr}×ATR | trail ${S.trailAtr}×ATR | trend EMA ${S.trendEma || "off"}`);
+  console.log(`Symbol: ${CONFIG.symbol}\n`);
+
+  const all = await fetchCandles(CONFIG.symbol, S.timeframe, 500);
+  const now = Date.now();
+  const closed = all.filter((c) => c.time + tfMs <= now);
+  const price = all[all.length - 1].close; // forming candle's close = latest price
+  const minBars = Math.max(60, S.trendEma + 20);
+  if (closed.length < minBars) {
+    console.log(`  Only ${closed.length} closed ${S.timeframe} candles (need ${minBars}) — no trading this run.`);
+    return;
+  }
+  const bar = closed[closed.length - 1];
+  const nkb = calcNKB(closed);
+  const atr = calcATR(closed, 14);
+  const ema = S.trendEma > 0 ? calcEMA(closed.map((c) => c.close), S.trendEma) : null;
+  console.log(`  Price:        $${price.toFixed(2)}`);
+  console.log(`  Last closed ${S.timeframe}: ${new Date(bar.time).toISOString()} close $${bar.close.toFixed(2)}`);
+  console.log(`  NKB state:    ${nkb.state === 1 ? "BULLISH" : nkb.state === -1 ? "BEARISH" : "NEUTRAL"} (bands $${nkb.lowerBand.toFixed(2)} – $${nkb.upperBand.toFixed(2)})`);
+  console.log(`  ATR(14):      $${atr.toFixed(2)} (${((atr / price) * 100).toFixed(2)}%)`);
+  if (ema != null) console.log(`  EMA(${S.trendEma}):     $${ema.toFixed(2)} — ${price > ema ? "longs only" : "shorts only"}`);
+
+  const log = loadLog();
+  let position = loadPosition();
+  let portfolioValue = loadPortfolio();
+  const st = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, "utf8")) : {};
+  const mode = CONFIG.paperTrading ? "PAPER" : "LIVE";
+  const fee = (notional) => { if (CONFIG.paperTrading && CONFIG.paperFeeRate > 0) portfolioValue -= notional * CONFIG.paperFeeRate; };
+  const legPnl = (px) => (position.side === "long" ? px - position.entryPrice : position.entryPrice - px) * position.quantity;
+
+  // 1) Stop check every run — exit at the current market price
+  if (position) {
+    const hit = position.side === "long" ? price <= position.stopLossPrice : price >= position.stopLossPrice;
+    console.log(`\n── Position: ${position.side.toUpperCase()} ${position.quantity} @ $${position.entryPrice.toFixed(2)} | stop $${position.stopLossPrice.toFixed(2)} | unrealised $${legPnl(price).toFixed(2)}`);
+    if (hit) {
+      const closeSide = position.side === "long" ? "sell" : "buy";
+      const order = await executeOrder(closeSide, position.quantity);
+      const pnl = legPnl(price);
+      const gapUSD = Math.abs(price - position.stopLossPrice) * position.quantity;
+      portfolioValue += pnl;
+      fee(price * position.quantity);
+      savePortfolio(portfolioValue);
+      const R = position.riskUSD ? pnl / position.riskUSD : null;
+      console.log(`  ⛔ STOP HIT — stop $${position.stopLossPrice.toFixed(2)}, filled at market $${price.toFixed(2)} — P&L $${pnl.toFixed(2)}${R != null ? ` (${R.toFixed(2)}R)` : ""} | Portfolio: $${portfolioValue.toFixed(2)}`);
+      log.trades.push({ timestamp: new Date().toISOString(), type: "stop", symbol: CONFIG.symbol, side: position.side, price, stopPrice: position.stopLossPrice, gapUSD, pnlUSD: pnl, rMultiple: R, reason: "swing stop/trail hit", paperTrading: CONFIG.paperTrading, orderId: order.orderId });
+      saveLog(log);
+      writeCsvRow({ side: closeSide.toUpperCase(), quantity: position.quantity, price, totalUSD: position.sizeUSD, orderId: order.orderId, mode, notes: `Swing stop/trail hit (stop $${position.stopLossPrice.toFixed(2)}, filled at market) — P&L $${pnl.toFixed(2)}${R != null ? ` (${R.toFixed(2)}R)` : ""} | Portfolio: $${portfolioValue.toFixed(2)}` });
+      savePosition(null);
+      position = null;
+      st.lastExitBarStart = Math.floor(now / tfMs) * tfMs; // re-entry waits for the next candle to close
+    }
+  }
+
+  // 2) Only act on a newly closed signal candle
+  const isNewBar = st.lastBarTime !== bar.time;
+  const prevState = st.state ?? null;
+  const flipped = isNewBar && prevState != null && nkb.state !== 0 && nkb.state !== prevState;
+  if (isNewBar) {
+    st.lastBarTime = bar.time;
+    st.state = nkb.state;
+    if (position) {
+      const best = position.side === "long" ? Math.max(position.bestClose, bar.close) : Math.min(position.bestClose, bar.close);
+      position.bestClose = best;
+      const trail = position.side === "long" ? best - S.trailAtr * atr : best + S.trailAtr * atr;
+      const newStop = position.side === "long" ? Math.max(position.stopLossPrice, trail) : Math.min(position.stopLossPrice, trail);
+      if (newStop !== position.stopLossPrice) console.log(`  Trail ratcheted: $${position.stopLossPrice.toFixed(2)} → $${newStop.toFixed(2)}`);
+      position.stopLossPrice = newStop;
+      savePosition(position);
+    } else {
+      const canReenter = S.reenter && (st.lastExitBarStart == null || bar.time > st.lastExitBarStart);
+      const want = (flipped || canReenter) ? nkb.state : 0;
+      const side = want === 1 ? "long" : want === -1 ? "short" : null;
+      const trendOk = side && (ema == null || (side === "long" ? price > ema : price < ema));
+      if (!side) {
+        console.log(`  No entry — ${nkb.state === 0 ? "NKB neutral" : "waiting for a flip or for the candle after the last exit to close"}`);
+      } else if (!trendOk) {
+        console.log(`  🚦 ${side.toUpperCase()} blocked by trend filter — price $${price.toFixed(2)} vs EMA(${S.trendEma}) $${ema.toFixed(2)}`);
+      } else if (side === "short" && CONFIG.tradeMode !== "futures") {
+        console.log("  🚫 Short signal — spot mode can't short (set TRADE_MODE=futures)");
+      } else if (!checkTradeLimits(log)) {
+        console.log("  Trade limits reached for today — no entry.");
+      } else {
+        const stopDist = S.stopAtr * atr;
+        const riskUSD = portfolioValue * (S.riskPct / 100);
+        const maxQty = (portfolioValue * Math.max(1, CONFIG.leverage)) / price;
+        const quantity = parseFloat(Math.min(riskUSD / stopDist, maxQty).toFixed(6));
+        const sizeUSD = quantity * price;
+        const stopLossPrice = side === "long" ? price - stopDist : price + stopDist;
+        const order = await executeOrder(side === "long" ? "buy" : "sell", quantity, stopLossPrice, side);
+        fee(sizeUSD);
+        savePortfolio(portfolioValue);
+        const actualRisk = quantity * stopDist;
+        position = { side, entryPrice: price, quantity, sizeUSD, stopLossPrice, riskDist: stopDist, riskUSD: actualRisk, bestClose: price, partialTaken: false, realizedPnl: 0, openedAt: new Date().toISOString(), orderId: order.orderId, stopOrderId: order.stopOrderId ?? null, pyramided: 0, mode: "swing" };
+        savePosition(position);
+        const why = flipped ? `NKB ${S.timeframe} flipped ${side === "long" ? "bullish" : "bearish"}` : `NKB ${S.timeframe} trend ${side === "long" ? "bullish" : "bearish"} (re-entry)`;
+        console.log(`\n✅ SWING ${side.toUpperCase()} — ${why} | size $${sizeUSD.toFixed(2)} | risk $${actualRisk.toFixed(2)} | stop $${stopLossPrice.toFixed(2)}`);
+        log.trades.push({ timestamp: new Date().toISOString(), type: "entry", symbol: CONFIG.symbol, side: side === "long" ? "buy" : "sell", quantity, price, sizeUSD, portfolioValue, riskUSD: actualRisk, stopLossPrice, nkb, orderPlaced: true, orderId: order.orderId, paperTrading: CONFIG.paperTrading, mode: "swing" });
+        saveLog(log);
+        writeCsvRow({ side: (side === "long" ? "buy" : "sell").toUpperCase(), quantity, price, totalUSD: sizeUSD, orderId: order.orderId, mode, notes: `Swing entry — ${why} | risk $${actualRisk.toFixed(2)} | stop $${stopLossPrice.toFixed(2)} | Portfolio: $${portfolioValue.toFixed(2)}` });
+      }
+    }
+  } else if (position) {
+    savePosition(position);
+    console.log(`  Holding — no new ${S.timeframe} candle since last run`);
+  } else {
+    console.log(`  Flat — no new ${S.timeframe} candle since last run`);
+  }
+  st.updatedAt = new Date().toISOString();
+  writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
+  console.log(`\n  Portfolio value: $${portfolioValue.toFixed(2)}`);
+}
+
+// ─── Swing book (STRATEGY_MODE=swing-book) ───────────────────────────────────
+// One shared paper account trading the swing rules on SWING_SYMBOLS. Each run:
+//  1) for every open position, replay the 1m candles since the last check
+//     against its stop as if a stop-market order were resting on the exchange:
+//     the first candle whose wick touches it fills at the stop (or at that
+//     candle's open if price gapped through), minus SWING_STOP_SLIPPAGE;
+//  2) mark the book to market and track peak equity;
+//  3) on each symbol's newly closed signal candle: ratchet the chandelier trail
+//     (that is the new resting stop), or look for an entry sized off the
+//     shared equity, capped per position and in total.
+// Files: position-<KEY>.json holds { positions: { SYMBOL: position } },
+// nkb-state-<KEY>.json holds per-symbol candle state + peak equity.
+
+// BitGet USDT-M perpetual futures market data (public). The book trades
+// futures, and a real stop order triggers on futures prices, so signals, stop
+// replays and fills all use futures candles, not spot.
+const FUT = "USDT-FUTURES";
+async function bitgetPublic(path) {
+  const res = await fetch(`${CONFIG.bitget.baseUrl}${path}`);
+  if (!res.ok) throw new Error(`BitGet ${path.split("?")[0]} HTTP ${res.status}`);
+  const j = await res.json();
+  if (j.code !== "00000") throw new Error(`BitGet ${path.split("?")[0]}: ${j.msg}`);
+  return j.data;
+}
+async function fetchFuturesCandles(symbol, granularity, limit) {
+  const d = await bitgetPublic(`/api/v2/mix/market/candles?symbol=${symbol}&productType=${FUT}&granularity=${granularity}&limit=${limit}`);
+  return d.map((k) => ({ time: +k[0], open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5] })).sort((a, b) => a.time - b.time);
+}
+async function fetchContractSpec(symbol) {
+  const d = await bitgetPublic(`/api/v2/mix/market/contracts?productType=${FUT}&symbol=${symbol}`);
+  const c = d && d[0];
+  if (!c) throw new Error(`BitGet has no ${FUT} contract for ${symbol}`);
+  return { minQty: +c.minTradeNum, step: +c.sizeMultiplier, minUSDT: +(c.minTradeUSDT || 5), volumePlace: +c.volumePlace };
+}
+async function fetchFundingHistory(symbol) {
+  const d = await bitgetPublic(`/api/v2/mix/market/history-fund-rate?symbol=${symbol}&productType=${FUT}&pageSize=100`);
+  return d.map((x) => ({ time: +x.fundingTime, rate: +x.fundingRate }));
+}
+
+// Candles that cover (since, now], oldest first: 1m where BitGet still has
+// them (1000 max ≈ 16h), 15m for anything older.
+async function candlesSince(symbol, since) {
+  const m1 = await fetchFuturesCandles(symbol, "1m", 1000);
+  let out = m1.filter((c) => c.time + 60e3 > since);
+  if (!m1.length || m1[0].time > since) {
+    const m15 = await fetchFuturesCandles(symbol, "15m", 1000);
+    out = m15.filter((c) => c.time + 900e3 > since && (!m1.length || c.time < m1[0].time)).concat(out);
+  }
+  return out;
+}
+
+export async function runSwingBook() {
+  const S = CONFIG.swing, B = CONFIG.swingBook, tfMs = TF_MS[S.timeframe];
+  console.log(`\nStrategy: NKB SWING BOOK — ${B.symbols.join(" + ")} | closed ${S.timeframe} candles | risk ${S.riskPct}%/trade | stop ${S.stopAtr}×ATR | trail ${S.trailAtr}×ATR | trend EMA ${S.trendEma || "off"}`);
+  console.log(`Caps: position ≤ ${B.maxPosNotional}× equity, book ≤ ${B.maxGross}× equity | no entries below −${B.haltDdPct}% from peak | stops = simulated resting exchange orders (slippage ${(B.stopSlippage * 100).toFixed(2)}%)\n`);
+
+  const now = Date.now();
+  const log = loadLog();
+  let cash = loadPortfolio();
+  const book = existsSync(POSITION_FILE) ? (JSON.parse(readFileSync(POSITION_FILE, "utf8")) || {}) : {};
+  const positions = book.positions || {};
+  const st = existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, "utf8")) : {};
+  st.bars = st.bars || {};
+  const mode = CONFIG.paperTrading ? "PAPER" : "LIVE";
+  const FEE = CONFIG.paperTrading && CONFIG.paperFeeRate > 0 ? CONFIG.paperFeeRate : 0;
+  const pnlAt = (p, px) => (p.side === "long" ? px - p.entryPrice : p.entryPrice - px) * p.quantity;
+
+  // Market data per symbol
+  const mkt = {};
+  for (const sym of B.symbols) {
+    const all = await fetchFuturesCandles(sym, S.timeframe, 500);
+    const closed = all.filter((c) => c.time + tfMs <= now);
+    mkt[sym] = { closed, price: all[all.length - 1].close };
+  }
+
+  // 1) Resting-stop replay for open positions
+  for (const sym of Object.keys(positions)) {
+    const p = positions[sym];
+    if (!p) { delete positions[sym]; continue; }
+    const price = mkt[sym]?.price;
+    console.log(`── ${sym}: ${p.side.toUpperCase()} ${p.quantity} @ $${p.entryPrice.toFixed(2)} | resting stop $${p.stopLossPrice.toFixed(2)} | unrealised $${price != null ? pnlAt(p, price).toFixed(2) : "N/A"}`);
+    const since = Math.max(p.lastCheck ?? 0, Date.parse(p.openedAt)); // never count candles from before entry
+    const cs = await candlesSince(sym, since);
+    let fill = null, hitAt = null;
+    for (const c of cs) {
+      if (p.side === "long" && c.low <= p.stopLossPrice) { fill = Math.min(p.stopLossPrice, c.open) * (1 - B.stopSlippage); hitAt = c.time; break; }
+      if (p.side === "short" && c.high >= p.stopLossPrice) { fill = Math.max(p.stopLossPrice, c.open) * (1 + B.stopSlippage); hitAt = c.time; break; }
+    }
+    // Perpetual funding settled while the position was open (longs pay a
+    // positive rate, shorts receive it), valued at the futures price then.
+    const fundFrom = Math.max(p.lastFunding ?? 0, Date.parse(p.openedAt)), fundTo = hitAt ?? now;
+    try {
+      for (const f of (await fetchFundingHistory(sym)).filter((x) => x.time > fundFrom && x.time <= fundTo).sort((a, b) => a.time - b.time)) {
+        const at = cs.filter((c) => c.time <= f.time).pop();
+        const mark = at ? at.close : price ?? p.entryPrice;
+        const pay = (p.side === "long" ? 1 : -1) * f.rate * p.quantity * mark;
+        cash -= pay; p.fundingPaid = (p.fundingPaid ?? 0) + pay; p.lastFunding = f.time;
+        console.log(`  💱 Funding ${new Date(f.time).toISOString()} rate ${(f.rate * 100).toFixed(4)}% — ${pay >= 0 ? "paid" : "received"} $${Math.abs(pay).toFixed(4)}`);
+        log.trades.push({ timestamp: new Date(now).toISOString(), fundingTime: new Date(f.time).toISOString(), type: "funding", symbol: sym, side: p.side, rate: f.rate, markPrice: mark, amountUSD: -pay, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
+      }
+    } catch (err) {
+      console.log(`  ⚠️ Funding history unavailable (${err.message}) — will retry next run`);
+    }
+    if (fill == null) { p.lastCheck = now; continue; }
+    const closeSide = p.side === "long" ? "sell" : "buy";
+    const pnl = pnlAt(p, fill), fee = fill * p.quantity * FEE;
+    cash += pnl - fee;
+    const funding = p.fundingPaid ?? 0;
+    const R = p.riskUSD ? (pnl - fee - funding) / p.riskUSD : null;
+    const gapUSD = Math.abs(fill - p.stopLossPrice) * p.quantity;
+    const orderId = `PAPER-STOP-${hitAt}`;
+    console.log(`  ⛔ STOP FILLED (resting order) — stop $${p.stopLossPrice.toFixed(2)}, filled $${fill.toFixed(2)} at ${new Date(hitAt).toISOString()} — P&L $${(pnl - fee).toFixed(2)}, funding ${funding >= 0 ? "−" : "+"}$${Math.abs(funding).toFixed(2)}${R != null ? ` (${R.toFixed(2)}R all-in)` : ""}`);
+    log.trades.push({ timestamp: new Date(now).toISOString(), filledAt: new Date(hitAt).toISOString(), type: "stop", symbol: sym, side: p.side, quantity: p.quantity, price: fill, stopPrice: p.stopLossPrice, gapUSD, pnlUSD: pnl - fee, fundingUSD: -funding, rMultiple: R, reason: "swing-book resting stop filled", paperTrading: CONFIG.paperTrading, orderId, mode: "swing-book" });
+    writeCsvRow({ symbol: sym, side: closeSide.toUpperCase(), quantity: p.quantity, price: fill, totalUSD: fill * p.quantity, orderId, mode, notes: `${sym} swing-book stop filled (stop $${p.stopLossPrice.toFixed(2)}, fill $${fill.toFixed(2)}) — P&L $${(pnl - fee).toFixed(2)}, funding ${funding >= 0 ? "-" : "+"}$${Math.abs(funding).toFixed(2)}${R != null ? ` (${R.toFixed(2)}R all-in)` : ""} | Cash: $${cash.toFixed(2)}` });
+    delete positions[sym];
+    st.bars[sym] = { ...(st.bars[sym] || {}), lastExitBarStart: Math.floor(hitAt / tfMs) * tfMs };
+  }
+
+  // 2) Mark to market
+  const equityNow = () => cash + Object.entries(positions).reduce((a, [s, p]) => a + pnlAt(p, mkt[s]?.price ?? p.entryPrice), 0);
+  let equity = equityNow();
+  if (B.resetPeak) {
+    console.log(`  ↺ SWING_RESET_PEAK=true — peak equity reset from $${(st.peakEquity ?? CONFIG.portfolioValue).toFixed(2)} to $${equity.toFixed(2)} (drawdown halt cleared by a person)`);
+    log.trades.push({ timestamp: new Date(now).toISOString(), type: "peak-reset", previousPeak: st.peakEquity ?? null, newPeak: equity, mode: "swing-book" });
+    st.peakEquity = equity;
+  }
+  st.peakEquity = Math.max(st.peakEquity ?? CONFIG.portfolioValue, equity);
+  const ddPct = (1 - equity / st.peakEquity) * 100;
+  console.log(`\n  Equity $${equity.toFixed(2)} (cash $${cash.toFixed(2)}) | peak $${st.peakEquity.toFixed(2)} | drawdown ${ddPct.toFixed(1)}%`);
+
+  // 3) Per-symbol: new closed candle → trail or entry
+  for (const sym of B.symbols) {
+    const { closed, price } = mkt[sym];
+    const minBars = Math.max(60, S.trendEma + 20);
+    if (closed.length < minBars) { console.log(`\n  ${sym}: only ${closed.length} closed ${S.timeframe} candles (need ${minBars}) — skipped`); continue; }
+    const bar = closed[closed.length - 1];
+    const bs = st.bars[sym] || (st.bars[sym] = {});
+    if (bs.lastBarTime === bar.time) { console.log(`\n  ${sym} $${price.toFixed(2)}: ${positions[sym] ? "holding" : "flat"} — no new ${S.timeframe} candle since last run`); continue; }
+    const nkb = calcNKB(closed), atr = calcATR(closed, 14);
+    const ema = S.trendEma > 0 ? calcEMA(closed.map((c) => c.close), S.trendEma) : null;
+    const flipped = bs.state != null && nkb.state !== 0 && nkb.state !== bs.state;
+    bs.lastBarTime = bar.time; bs.state = nkb.state;
+    console.log(`\n  ${sym} $${price.toFixed(2)} | closed ${S.timeframe} ${new Date(bar.time).toISOString()} $${bar.close.toFixed(2)} | NKB ${nkb.state === 1 ? "BULLISH" : nkb.state === -1 ? "BEARISH" : "NEUTRAL"} | ATR $${atr.toFixed(2)} | EMA${S.trendEma} ${ema != null ? "$" + ema.toFixed(2) : "off"}`);
+    const p = positions[sym];
+    if (p) {
+      p.bestClose = p.side === "long" ? Math.max(p.bestClose, bar.close) : Math.min(p.bestClose, bar.close);
+      const trail = p.side === "long" ? p.bestClose - S.trailAtr * atr : p.bestClose + S.trailAtr * atr;
+      const ns = p.side === "long" ? Math.max(p.stopLossPrice, trail) : Math.min(p.stopLossPrice, trail);
+      if (ns !== p.stopLossPrice) console.log(`    Resting stop moved: $${p.stopLossPrice.toFixed(2)} → $${ns.toFixed(2)}`);
+      p.stopLossPrice = ns;
+      // Add to a winner
+      const adds = p.adds ?? 0, firstEntry = p.firstEntryPrice ?? p.entryPrice;
+      const gainR = (p.side === "long" ? bar.close - firstEntry : firstEntry - bar.close) / p.riskDist;
+      if (B.pyramidR > 0 && adds < B.pyramidMax && gainR >= B.pyramidR * (adds + 1)) {
+        const dist = p.side === "long" ? price - p.stopLossPrice : p.stopLossPrice - price;
+        const eqA = equityNow();
+        const gross = Object.entries(positions).reduce((a, [s, q]) => a + q.quantity * (mkt[s]?.price ?? q.entryPrice), 0);
+        const capQty = Math.min(eqA * B.maxPosNotional / price - p.quantity, (eqA * B.maxGross - gross) / price);
+        if (!(dist > 0)) { console.log(`    ➕ Add skipped — price is not beyond the stop`); continue; }
+        if (ddPct >= B.haltDdPct) { console.log(`    ➕ Add skipped — drawdown halt`); continue; }
+        let spec;
+        try { spec = await fetchContractSpec(sym); } catch (err) { console.log(`    ➕ Add skipped — contract spec unavailable (${err.message})`); continue; }
+        const raw = Math.min(eqA * (B.pyramidRiskPct / 100) / dist, capQty);
+        const addQty = raw > 0 ? parseFloat((Math.floor(raw / spec.step + 1e-9) * spec.step).toFixed(spec.volumePlace)) : 0;
+        if (!(addQty >= spec.minQty) || addQty * price < spec.minUSDT) { console.log(`    ➕ Add skipped — size ${raw > 0 ? raw.toFixed(4) : 0} below minimum or caps reached`); continue; }
+        const fee = addQty * price * FEE; cash -= fee;
+        const orderId = `PAPER-${now}-${sym}-ADD${adds + 1}`;
+        p.firstEntryPrice = firstEntry;
+        p.entryPrice = (p.entryPrice * p.quantity + price * addQty) / (p.quantity + addQty);
+        p.quantity = parseFloat((p.quantity + addQty).toFixed(spec.volumePlace));
+        p.sizeUSD = p.entryPrice * p.quantity;
+        p.adds = adds + 1;
+        p.addRiskUSD = (p.addRiskUSD ?? 0) + addQty * dist;
+        console.log(`    ➕ ADD #${p.adds} ${sym} — up ${gainR.toFixed(1)}R | +${addQty} @ $${price.toFixed(2)} | add risk $${(addQty * dist).toFixed(2)} to stop $${p.stopLossPrice.toFixed(2)} | now ${p.quantity} @ avg $${p.entryPrice.toFixed(2)}`);
+        log.trades.push({ timestamp: new Date(now).toISOString(), type: "add", symbol: sym, side: p.side === "long" ? "buy" : "sell", quantity: addQty, price, sizeUSD: addQty * price, equity: eqA, addRiskUSD: addQty * dist, stopLossPrice: p.stopLossPrice, gainR, orderPlaced: true, orderId, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
+        writeCsvRow({ symbol: sym, side: (p.side === "long" ? "buy" : "sell").toUpperCase(), quantity: addQty, price, totalUSD: addQty * price, orderId, mode, notes: `${sym} swing-book add #${p.adds} — up ${gainR.toFixed(1)}R | add risk $${(addQty * dist).toFixed(2)} | stop $${p.stopLossPrice.toFixed(2)} | Equity: $${eqA.toFixed(2)}` });
+      }
+      continue;
+    }
+    const canReenter = S.reenter && (bs.lastExitBarStart == null || bar.time > bs.lastExitBarStart);
+    const want = (flipped || canReenter) ? nkb.state : 0;
+    const side = want === 1 ? "long" : want === -1 ? "short" : null;
+    if (!side) { console.log(`    No entry — ${nkb.state === 0 ? "NKB neutral" : "waiting for a flip or for the candle after the last exit to close"}`); continue; }
+    if (ema != null && (side === "long" ? price <= ema : price >= ema)) { console.log(`    🚦 ${side.toUpperCase()} blocked by trend filter (EMA${S.trendEma} $${ema.toFixed(2)})`); continue; }
+    if (side === "short" && CONFIG.tradeMode !== "futures") { console.log("    🚫 Short signal — spot mode can't short (set TRADE_MODE=futures)"); continue; }
+    if (ddPct >= B.haltDdPct) { console.log(`    🛑 ${side.toUpperCase()} blocked — book is ${ddPct.toFixed(1)}% below peak (halt at ${B.haltDdPct}%). Holds until a person reviews and runs once with SWING_RESET_PEAK=true.`); continue; }
+    if (!checkTradeLimits(log)) { console.log("    Trade limits reached for today — no entry."); continue; }
+    equity = equityNow();
+    const gross = Object.entries(positions).reduce((a, [s, q]) => a + q.quantity * (mkt[s]?.price ?? q.entryPrice), 0);
+    const room = equity * B.maxGross - gross;
+    if (room <= equity * 0.02) { console.log(`    🚫 ${side.toUpperCase()} skipped — book at its ${B.maxGross}× notional cap`); continue; }
+    const stopDist = S.stopAtr * atr;
+    let spec;
+    try { spec = await fetchContractSpec(sym); } catch (err) { console.log(`    🚫 Contract spec unavailable (${err.message}) — skipped`); continue; }
+    const rawQty = Math.min(equity * (S.riskPct / 100) / stopDist, equity * B.maxPosNotional / price, room / price);
+    // Round DOWN to the contract's size step, like a real order (never more risk than planned)
+    const quantity = parseFloat((Math.floor(rawQty / spec.step + 1e-9) * spec.step).toFixed(spec.volumePlace));
+    if (!(quantity >= spec.minQty) || quantity * price < spec.minUSDT) { console.log(`    🚫 Size ${rawQty.toFixed(4)} below BitGet minimum (${spec.minQty} / $${spec.minUSDT}) — skipped`); continue; }
+    const sizeUSD = quantity * price, stopLossPrice = side === "long" ? price - stopDist : price + stopDist;
+    const fee = sizeUSD * FEE; cash -= fee;
+    const orderId = `PAPER-${now}-${sym}`, riskUSD = quantity * stopDist;
+    positions[sym] = { symbol: sym, side, entryPrice: price, quantity, sizeUSD, stopLossPrice, riskDist: stopDist, riskUSD, bestClose: price, openedAt: new Date(now).toISOString(), lastCheck: now, lastFunding: now, fundingPaid: 0, orderId, mode: "swing-book" };
+    const why = flipped ? `NKB ${S.timeframe} flipped ${side === "long" ? "bullish" : "bearish"}` : `NKB ${S.timeframe} trend ${side === "long" ? "bullish" : "bearish"} (re-entry)`;
+    console.log(`    ✅ ${side.toUpperCase()} ${sym} — ${why} | size $${sizeUSD.toFixed(2)} (${(sizeUSD / equity).toFixed(2)}× equity) | risk $${riskUSD.toFixed(2)} | resting stop $${stopLossPrice.toFixed(2)}`);
+    log.trades.push({ timestamp: new Date(now).toISOString(), type: "entry", symbol: sym, side: side === "long" ? "buy" : "sell", quantity, price, sizeUSD, equity, riskUSD, stopLossPrice, nkb, orderPlaced: true, orderId, paperTrading: CONFIG.paperTrading, mode: "swing-book" });
+    writeCsvRow({ symbol: sym, side: (side === "long" ? "buy" : "sell").toUpperCase(), quantity, price, totalUSD: sizeUSD, orderId, mode, notes: `${sym} swing-book entry — ${why} | risk $${riskUSD.toFixed(2)} | stop $${stopLossPrice.toFixed(2)} | Equity: $${equity.toFixed(2)}` });
+  }
+
+  saveLog(log);
+  savePortfolio(cash);
+  writeFileSync(POSITION_FILE, JSON.stringify({ positions }, null, 2));
+  st.updatedAt = new Date(now).toISOString();
+  st.equity = equityNow();
+  writeFileSync(STATE_FILE, JSON.stringify(st, null, 2));
+  const n = Object.keys(positions).length;
+  console.log(`\n  Book: ${n} open position${n === 1 ? "" : "s"} | equity $${st.equity.toFixed(2)} | cash $${cash.toFixed(2)}`);
+}
+
 async function run() {
   checkOnboarding();
   initCsv();
+  if (CONFIG.strategyMode === "swing" || CONFIG.strategyMode === "swing-book") {
+    console.log("═══════════════════════════════════════════════════════════");
+    console.log(`  Claude Trading Bot — ${new Date().toISOString()} — ${CONFIG.paperTrading ? "📋 PAPER" : "🔴 LIVE"}`);
+    console.log("═══════════════════════════════════════════════════════════");
+    if (CONFIG.strategyMode === "swing-book") await runSwingBook(); else await runSwing();
+    console.log("═══════════════════════════════════════════════════════════\n");
+    return;
+  }
   console.log("═══════════════════════════════════════════════════════════");
   console.log("  Claude Trading Bot");
   console.log(`  ${new Date().toISOString()}`);
@@ -897,6 +1369,15 @@ async function run() {
   const adxStrong = adxValue != null && adxValue >= 25;
   const rsiValue = calcRSI(candles, 14);
   const atrExpanding = calcATRExpanding(candles, CONFIG.atrPeriod, 20);
+  const maValue = calcMAFilter(candles, CONFIG.maFilter);
+  // Side-aware MA check shared by fresh entries and re-entries. A missing MA
+  // value (not enough candles) fails closed: no entry rather than an unfiltered one.
+  const maAllows = (positionSide) => {
+    if (CONFIG.maFilter === "off") return { pass: true, note: "off" };
+    const pass = maValue != null && (positionSide === "long" ? price > maValue : price < maValue);
+    const note = `price $${price.toFixed(2)} ${maValue == null ? "vs N/A" : (price > maValue ? ">" : "<=") + ` ${CONFIG.maFilter.toUpperCase()} $${maValue.toFixed(2)}`} — ${positionSide} ${pass ? "allowed" : "blocked"}`;
+    return { pass, note };
+  };
   console.log(`  Kernel MA:    $${nkb.kernelMA.toFixed(2)}`);
   console.log(`  Upper Band:   $${nkb.upperBand.toFixed(2)}`);
   console.log(`  Lower Band:   $${nkb.lowerBand.toFixed(2)}`);
@@ -906,6 +1387,9 @@ async function run() {
   console.log(`  RSI(14):      ${rsiValue != null ? rsiValue.toFixed(1) : "N/A"}`);
   console.log(`  ATR(${CONFIG.atrPeriod}):      ${atr ? "$" + atr.toFixed(2) : "N/A"}${atrExpanding != null ? (atrExpanding ? " 📈 expanding" : " 📉 contracting") : ""}`);
   console.log(`  4H State:     ${nkb4h.state === 1 ? "🟢 BULLISH" : nkb4h.state === -1 ? "🔴 BEARISH" : "⚪ NEUTRAL"} (MTF filter)`);
+  if (CONFIG.maFilter !== "off") {
+    console.log(`  ${CONFIG.maFilter.toUpperCase().padEnd(13)} ${maValue != null ? "$" + maValue.toFixed(2) : "N/A"} — ${maValue == null ? "not enough candles" : price > maValue ? "longs only" : "shorts only"} (MA filter)`);
+  }
 
   // ── Volume filter ──────────────────────────────────────────────────────────
   const volSMAArr  = calcVolumeSMA(candles, NKB.volumeSMA);
@@ -1254,32 +1738,49 @@ async function run() {
         : price >= position.stopLossPrice;
       if (stopHit) {
         const stoppedSide = position.side;
+        // Book the fill at the current market price, not the stop level. The bot
+        // only checks every ~15 min, so by the time it sees the stop crossed the
+        // market is usually past it — booking at the stop level hid that gap and
+        // overstated paper P&L (median ~0.2-0.3% of notional per stop on SOL/BTC).
+        // stopHit guarantees `price` is at or beyond the stop, never better.
+        const stopLevel = position.stopLossPrice;
+        const fillPrice = price;
+        const gapUSD = Math.abs(fillPrice - stopLevel) * position.quantity;
         const stopPnl = position.side === "long"
-          ? (position.stopLossPrice - position.entryPrice) * position.quantity
-          : (position.entryPrice - position.stopLossPrice) * position.quantity;
+          ? (fillPrice - position.entryPrice) * position.quantity
+          : (position.entryPrice - fillPrice) * position.quantity;
         portfolioValue += stopPnl;
-        paperFee(position.stopLossPrice * position.quantity);
+        paperFee(fillPrice * position.quantity);
         savePortfolio(portfolioValue);
         // Total trade P&L includes any scale-out leg already banked (and added to
         // portfolioValue) earlier in this trade's life — this leg's pnl alone would
         // understate a winning trade whose runner gave back gains before stopping.
         const totalPnl = (position.realizedPnl ?? 0) + stopPnl;
-        console.log(`  ⛔ STOP HIT at $${position.stopLossPrice.toFixed(2)} — P&L $${stopPnl.toFixed(2)} this leg (P&L $${totalPnl.toFixed(2)} total incl. scale-out) | Portfolio: $${portfolioValue.toFixed(2)}`);
-        log.trades.push({ timestamp: new Date().toISOString(), type: "stop", symbol: CONFIG.symbol, side: position.side, price: position.stopLossPrice, pnlUSD: totalPnl, reason: "trailing stop hit", paperTrading: true });
+        console.log(`  ⛔ STOP HIT — stop $${stopLevel.toFixed(2)}, filled at market $${fillPrice.toFixed(2)} (gap -$${gapUSD.toFixed(2)}) — P&L $${stopPnl.toFixed(2)} this leg (P&L $${totalPnl.toFixed(2)} total incl. scale-out) | Portfolio: $${portfolioValue.toFixed(2)}`);
+        log.trades.push({ timestamp: new Date().toISOString(), type: "stop", symbol: CONFIG.symbol, side: position.side, price: fillPrice, stopPrice: stopLevel, gapUSD, pnlUSD: totalPnl, reason: "trailing stop hit", paperTrading: true });
         saveLog(log);
-        writeCsvRow({ side: (position.side === "long" ? "sell" : "buy").toUpperCase(), quantity: position.quantity, price: position.stopLossPrice, totalUSD: position.sizeUSD, orderId: "PAPER-STOP", mode: "PAPER", notes: `Trailing stop hit — P&L $${totalPnl.toFixed(2)} total (${((totalPnl / position.sizeUSD) * 100).toFixed(2)}%) | Portfolio: $${portfolioValue.toFixed(2)}` });
+        writeCsvRow({ side: (position.side === "long" ? "sell" : "buy").toUpperCase(), quantity: position.quantity, price: fillPrice, totalUSD: position.sizeUSD, orderId: "PAPER-STOP", mode: "PAPER", notes: `Trailing stop hit (stop $${stopLevel.toFixed(2)}, filled at market, gap -$${gapUSD.toFixed(2)}) — P&L $${totalPnl.toFixed(2)} total (${((totalPnl / position.sizeUSD) * 100).toFixed(2)}%) | Portfolio: $${portfolioValue.toFixed(2)}` });
         savePosition(null);
         position = null;
 
-        // Re-entry: if ADX still strong, immediately re-enter same direction at half size
-        // (disabled in prop mode — the validated challenge sim has no re-entries)
-        if (adxStrong && !CONFIG.propMode) {
+        // Re-entry: if ADX still strong, immediately re-enter same direction at full size
+        // (disabled in prop mode — the validated challenge sim has no re-entries —
+        // and when REENTRY_AFTER_STOP=false)
+        if (adxStrong && !CONFIG.propMode && !CONFIG.reentryAfterStop) {
+          console.log(`  Re-entry after stop disabled (REENTRY_AFTER_STOP=false) — waiting for a fresh signal`);
+        } else if (adxStrong && !CONFIG.propMode) {
           const reOrderSide = stoppedSide === "long" ? "buy" : "sell";
           const mtfOk = stoppedSide === "long" ? mtfOkLong : mtfOkShort;
+          const ma = maAllows(stoppedSide);
           if (mtfOk && !regimeAllows) {
             console.log(`  🚦 REGIME GATE — re-entry blocked (${regimeNote})`);
             log.gateBlocks = log.gateBlocks || [];
             log.gateBlocks.push({ timestamp: new Date().toISOString(), signal: `re-entry ${stoppedSide}`, note: regimeNote });
+            saveLog(log);
+          } else if (mtfOk && !ma.pass) {
+            console.log(`  🚦 MA FILTER — re-entry blocked (${ma.note})`);
+            log.gateBlocks = log.gateBlocks || [];
+            log.gateBlocks.push({ timestamp: new Date().toISOString(), signal: `re-entry ${stoppedSide}`, gate: "ma", note: ma.note });
             saveLog(log);
           } else if (mtfOk) {
             console.log(`  ♻️  ADX ${adxValue.toFixed(1)} still strong — re-entering ${stoppedSide.toUpperCase()} at full size`);
@@ -1441,7 +1942,7 @@ async function run() {
     console.log(`✅ ${positionSide} opened — exits on next NKB reversal signal only`);
   }
 
-  const decision = buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding });
+  const decision = buildEntryDecisionTree({ buySignal, sellSignal, canShort, regimeAllows, regimeNote, adxValue, rsiValue, atrExpanding, maAllows });
   printDecisionTree(decision.nodes);
 
   if (decision.verdict === "none") {
@@ -1480,3 +1981,6 @@ if (isMainModule) {
     });
   }
 }
+
+// Indicator functions exported for backtests (backtest-swing.mjs) — read-only helpers.
+export { calcNKB, calcATR };

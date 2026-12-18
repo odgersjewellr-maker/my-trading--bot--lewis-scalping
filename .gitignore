@@ -6,3 +6,4 @@ velotrade/.env
 hyrotrader/.env
 bybit/.env
 hyro-trial.log
+.backtest-cache/
