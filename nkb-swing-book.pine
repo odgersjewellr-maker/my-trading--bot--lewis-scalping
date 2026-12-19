@@ -10,10 +10,11 @@
 //   • Initial stop 3×ATR; chandelier trail 5×ATR from the best close, ratcheted on closes; stops rest on the
 //     exchange (fill intrabar on a wick). No entries while equity is 35% below its peak.
 // Not modelled here: perpetual funding (the bot charges it; ≈ −1-3%/yr in the backtest).
+// Commission 0.08% per side = BitGet taker 0.06% + ~0.02% slippage.
 //@version=6
 strategy("NKB Swing Book", shorttitle="NKB Swing", overlay=true, max_bars_back=500,
      initial_capital=1000, currency=currency.USDT, pyramiding=0,
-     commission_type=strategy.commission.percent, commission_value=0.08, // 0.06% taker + ~0.02% slippage per side
+     commission_type=strategy.commission.percent, commission_value=0.08,
      process_orders_on_close=true, calc_on_every_tick=false)
 
 // ── Inputs ────────────────────────────────────────────────────────────────────
