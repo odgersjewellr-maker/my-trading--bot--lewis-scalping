@@ -47,7 +47,8 @@ const stateFiles = (id) => [`position-${id}.json`, `trades-${id}.csv`, `safety-c
 // bot.js exits early without a .env file; the books' settings come from the environment instead
 if (!existsSync(".env")) writeFileSync(".env", "# placeholder: book settings are passed as environment variables by server/run-books.mjs\n");
 
-const git = (...a) => execFileSync("git", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+// Identity on every git call: `pull --rebase` re-creates our commits when main has moved, and needs it too.
+const git = (...a) => execFileSync("git", ["-c", "user.name=trading-bot", "-c", "user.email=actions@users.noreply.github.com", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tradeLogSize = (id) => { try { return statSync(`trades-${id}.csv`).size; } catch { return 0; } };
 
