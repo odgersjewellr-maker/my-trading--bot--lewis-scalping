@@ -60,9 +60,18 @@ function commitAndPush(reason) {
   git("-c", "user.name=trading-bot", "-c", "user.email=actions@users.noreply.github.com", "commit", "-q", "-m", `SWING books ${reason} ${new Date().toISOString().slice(0, 19)}Z`);
   if (!PUSH) return true;
   const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  // This runner is the only writer of its state files, so its working copy is the newest truth:
+  // put the files on top of the latest remote branch as one commit (no merging of state files).
+  const msg = git("log", "-1", "--format=%s");
   for (let i = 1; i <= 5; i++) {
-    try { git("pull", "-q", "--rebase", "origin", branch); git("push", "-q", "origin", `HEAD:${branch}`); return true; }
-    catch (e) { console.log(`  push attempt ${i} failed: ${(e.stderr || e.message).toString().split("\n")[0]}`); try { git("rebase", "--abort"); } catch {} }
+    try {
+      git("fetch", "-q", "origin", branch);
+      git("reset", "-q", "--soft", `origin/${branch}`);   // keep our files, move onto the remote tip
+      git("add", "--", ...files);
+      if (git("diff", "--cached", "--name-only")) git("commit", "-q", "-m", msg);
+      git("push", "-q", "origin", `HEAD:${branch}`);
+      return true;
+    } catch (e) { console.log(`  push attempt ${i} failed: ${(e.stderr || e.message).toString().split("\n")[0]}`); }
     spawnSync("sleep", [String(i * 3)]);
   }
   console.log("  ⚠️ push failed after retries — state kept locally, retried at the next commit");
@@ -81,6 +90,14 @@ function runBook(b, extraEnv = {}) {
   return r.status === 0;
 }
 
+// A scheduled run checks out the commit it was queued at, which can predate the last
+// state commit of the run before it (they overlap in the concurrency queue). Start from the
+// remote tip so the books continue from their latest saved state.
+if (PUSH) {
+  const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  try { git("fetch", "-q", "origin", branch); git("reset", "-q", "--hard", `origin/${branch}`); console.log(`Synced to origin/${branch} ${git("rev-parse", "--short", "HEAD")}`); }
+  catch (e) { console.log(`  ⚠️ could not sync to origin/${branch}: ${(e.stderr || e.message).toString().split("\n")[0]}`); }
+}
 const t0 = Date.now(), tEnd = t0 + MINUTES * 60e3;
 let lastCommit = Date.now(), first = true;
 console.log(`Runner: books ${books.map((b) => b.id).join(", ")} | every ${INTERVAL / 1000}s | commit on trades or every ${COMMIT_EVERY / 60e3} min | until ${new Date(tEnd).toISOString()}${PUSH ? "" : " | NO PUSH"}`);
