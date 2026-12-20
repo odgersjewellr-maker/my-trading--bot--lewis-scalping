@@ -1,0 +1,32 @@
+name: Stock data (research)
+
+# Downloads free daily US stock history (Yahoo via yfinance, no key) for the breakout-scanner
+# research and publishes it as a release asset. Research data only: no trading, no secrets.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [claude/wonderful-cerf-cft5ko]
+    paths: [scripts/stock-data.py, .github/workflows/stock-data.yml]
+
+permissions:
+  contents: write
+
+concurrency: { group: stock-data, cancel-in-progress: true }
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install yfinance pandas pyarrow
+      - run: python scripts/stock-data.py
+      - name: Publish as release asset
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          TAG=stock-data-$(date -u +%Y%m%d)
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" stocks-daily.parquet --target "$GITHUB_SHA" --prerelease \
+            --title "$TAG (research data)" --notes "Free daily US stock history (Yahoo, adjusted, currently listed only - survivorship bias). Research use."
