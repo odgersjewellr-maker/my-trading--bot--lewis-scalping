@@ -1,0 +1,32 @@
+name: Intraday gapper data (research)
+
+# Free 5-minute Yahoo bars (last ~60 days) for stocks that gapped >=3%, for the day-trade
+# gap + early-volume test. Published as a release asset. Research data only: no trading, no secrets.
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [claude/wonderful-cerf-cft5ko]
+    paths: [scripts/intraday-gappers.py, .github/workflows/intraday-data.yml]
+
+permissions:
+  contents: write
+
+concurrency: { group: intraday-data, cancel-in-progress: true }
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install yfinance pandas pyarrow
+      - run: python scripts/intraday-gappers.py
+      - name: Publish as release asset
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          TAG=intraday-gappers-$(date -u +%Y%m%d)
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" gappers-5m.parquet gappers-daily.parquet --target "$GITHUB_SHA" --prerelease \
+            --title "$TAG (research data)" --notes "Free Yahoo 5-minute bars, last ~60 days, stocks that gapped >=3%. Research use."
