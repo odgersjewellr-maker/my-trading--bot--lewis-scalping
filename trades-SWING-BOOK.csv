@@ -1,3 +1,4 @@
 Date,Time (UTC),Exchange,Symbol,Side,Quantity,Price,Total USD,Fee (est.),Net Amount,Order ID,Mode,Notes
 2026-12-18,20:38:06,BitGet,SOLUSDT,SELL,4.4,57.44,252.71400000000003,0.2022,252.51,PAPER-1797626285118-SOLUSDT,PAPER,"SOLUSDT swing-book entry — NKB 4H trend bearish (re-entry) | risk $19.66 | stop $61.90 | Equity: $1000.00"
 2026-12-18,20:38:06,BitGet,ETHUSDT,SELL,0.15,1498.74,224.811,0.1798,224.63,PAPER-1797626285118-ETHUSDT,PAPER,"ETHUSDT swing-book entry — NKB 4H trend bearish (re-entry) | risk $19.73 | stop $1630.28 | Equity: $999.80"
+2026-12-22,22:11:05,BitGet,SOLUSDT,BUY,4.4,61.93,272.50687105714286,0.2180,272.29,PAPER-STOP-1797977400000,PAPER,"SOLUSDT swing-book stop filled (stop $61.90, fill $61.93) — P&L $-20.01, funding +$0.15 (-1.01R all-in) | Cash: $979.91"
