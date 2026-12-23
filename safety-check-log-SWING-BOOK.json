@@ -351,6 +351,18 @@
       "paperTrading": true,
       "orderId": "PAPER-STOP-1797977400000",
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-23T00:00:05.095Z",
+      "fundingTime": "2026-12-23T00:00:00.000Z",
+      "type": "funding",
+      "symbol": "ETHUSDT",
+      "side": "short",
+      "rate": 0.000043,
+      "markPrice": 1547.23,
+      "amountUSD": 0.0099796335,
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
