@@ -363,6 +363,31 @@
       "amountUSD": 0.0099796335,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-23T04:00:05.032Z",
+      "type": "entry",
+      "symbol": "SOLUSDT",
+      "side": "sell",
+      "quantity": 2.5,
+      "price": 58.337,
+      "sizeUSD": 145.8425,
+      "equity": 977.1752757689118,
+      "riskUSD": 11.608392857142867,
+      "riskPct": 1.2060000000000002,
+      "momentumAtr": -0.13244727490885475,
+      "stopLossPrice": 62.98035714285715,
+      "nkb": {
+        "kernelMA": 58.63283642813212,
+        "sigma": 1.7743347181349538,
+        "upperBand": 63.955840582536986,
+        "lowerBand": 53.30983227372726,
+        "state": -1
+      },
+      "orderPlaced": true,
+      "orderId": "PAPER-1797998405032-SOLUSDT",
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
