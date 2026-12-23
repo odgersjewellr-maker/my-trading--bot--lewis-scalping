@@ -388,6 +388,30 @@
       "orderId": "PAPER-1797998405032-SOLUSDT",
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-23T08:00:05.095Z",
+      "fundingTime": "2026-12-23T08:00:00.000Z",
+      "type": "funding",
+      "symbol": "ETHUSDT",
+      "side": "short",
+      "rate": 0.000017,
+      "markPrice": 1527.27,
+      "amountUSD": 0.0038945384999999996,
+      "paperTrading": true,
+      "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-23T08:00:05.095Z",
+      "fundingTime": "2026-12-23T08:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": 0.000018,
+      "markPrice": 59.182,
+      "amountUSD": 0.00266319,
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
