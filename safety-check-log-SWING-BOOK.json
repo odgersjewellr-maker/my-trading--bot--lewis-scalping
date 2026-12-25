@@ -556,6 +556,24 @@
       "amountUSD": 0.00417528,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-25T10:26:05.102Z",
+      "filledAt": "2026-12-25T10:25:00.000Z",
+      "type": "stop",
+      "symbol": "ETHUSDT",
+      "side": "short",
+      "quantity": 0.15,
+      "price": 1607.0202514285716,
+      "stopPrice": 1606.217142857143,
+      "gapUSD": 0.12046628571428072,
+      "pnlUSD": -16.43488014445716,
+      "fundingUSD": 0.24969099899999997,
+      "rMultiple": -0.8202834813453671,
+      "reason": "swing-book resting stop filled",
+      "paperTrading": true,
+      "orderId": "PAPER-STOP-1798194300000",
+      "mode": "swing-book"
     }
   ]
 }
