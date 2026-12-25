@@ -574,6 +574,43 @@
       "paperTrading": true,
       "orderId": "PAPER-STOP-1798194300000",
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-25T16:00:05.070Z",
+      "fundingTime": "2026-12-25T16:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": 0.000017,
+      "markPrice": 60.928,
+      "amountUSD": 0.00258944,
+      "paperTrading": true,
+      "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-25T16:00:05.070Z",
+      "type": "entry",
+      "symbol": "ETHUSDT",
+      "side": "sell",
+      "quantity": 0.11,
+      "price": 1572.46,
+      "sizeUSD": 172.97060000000002,
+      "equity": 956.9872679314548,
+      "riskUSD": 11.13349285714286,
+      "riskPct": 1.2060000000000002,
+      "momentumAtr": 0.11737556369486865,
+      "stopLossPrice": 1673.6735714285714,
+      "nkb": {
+        "kernelMA": 1527.0000173971234,
+        "sigma": 31.487463062518124,
+        "upperBand": 1621.4624065846779,
+        "lowerBand": 1432.537628209569,
+        "state": -1
+      },
+      "orderPlaced": true,
+      "orderId": "PAPER-1798214405070-ETHUSDT",
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
