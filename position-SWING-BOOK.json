@@ -11,9 +11,9 @@
       "riskUSD": 11.608392857142867,
       "bestClose": 58.337,
       "openedAt": "2026-12-23T04:00:05.032Z",
-      "lastCheck": 1798637945094,
-      "lastFunding": 1798617600000,
-      "fundingPaid": -0.0048775275000000045,
+      "lastCheck": 1798648085056,
+      "lastFunding": 1798646400000,
+      "fundingPaid": -0.019856527500000005,
       "orderId": "PAPER-1797998405032-SOLUSDT",
       "mode": "swing-book"
     },
@@ -28,9 +28,9 @@
       "riskUSD": 11.13349285714286,
       "bestClose": 1528.24,
       "openedAt": "2026-12-25T16:00:05.070Z",
-      "lastCheck": 1798637945094,
-      "lastFunding": 1798617600000,
-      "fundingPaid": -0.0032465587000000016,
+      "lastCheck": 1798648085056,
+      "lastFunding": 1798646400000,
+      "fundingPaid": -0.006887811700000001,
       "orderId": "PAPER-1798214405070-ETHUSDT",
       "mode": "swing-book"
     }
