@@ -1025,6 +1025,24 @@
       "amountUSD": 0.01525225,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-31T12:51:05.087Z",
+      "filledAt": "2026-12-31T12:50:00.000Z",
+      "type": "stop",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "quantity": 2.5,
+      "price": 62.56719653571428,
+      "stopPrice": 62.53592857142857,
+      "gapUSD": 0.07816991071427637,
+      "pnlUSD": -10.700625732357123,
+      "fundingUSD": 0.04718657750000001,
+      "rMultiple": -0.9177359248573206,
+      "reason": "swing-book resting stop filled",
+      "paperTrading": true,
+      "orderId": "PAPER-STOP-1798721400000",
+      "mode": "swing-book"
     }
   ]
 }
