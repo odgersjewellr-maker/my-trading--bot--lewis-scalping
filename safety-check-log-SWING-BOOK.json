@@ -1013,6 +1013,18 @@
       "paperTrading": true,
       "orderId": "PAPER-STOP-1798678800000",
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2026-12-31T08:00:05.088Z",
+      "fundingTime": "2026-12-31T08:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": 0.0001,
+      "markPrice": 61.009,
+      "amountUSD": 0.01525225,
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
