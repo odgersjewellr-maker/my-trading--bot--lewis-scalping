@@ -1,17 +1,17 @@
 {
   "bars": {
     "SOLUSDT": {
-      "lastBarTime": 1798689600000,
+      "lastBarTime": 1798704000000,
       "state": -1,
       "lastExitBarStart": 1797969600000
     },
     "ETHUSDT": {
-      "lastBarTime": 1798689600000,
+      "lastBarTime": 1798704000000,
       "state": -1,
       "lastExitBarStart": 1798675200000
     }
   },
   "peakEquity": 1011.4563744684002,
-  "updatedAt": "2026-12-31T11:53:05.059Z",
-  "equity": 947.5302172481804
+  "updatedAt": "2026-12-31T12:09:05.091Z",
+  "equity": 947.3477172481804
 }
