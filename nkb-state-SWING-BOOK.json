@@ -8,10 +8,10 @@
     "ETHUSDT": {
       "lastBarTime": 1798660800000,
       "state": -1,
-      "lastExitBarStart": 1798185600000
+      "lastExitBarStart": 1798675200000
     }
   },
   "peakEquity": 1011.4563744684002,
-  "updatedAt": "2026-12-31T00:51:05.083Z",
-  "equity": 950.1424357069548
+  "updatedAt": "2026-12-31T01:01:05.073Z",
+  "equity": 945.9774649981805
 }
