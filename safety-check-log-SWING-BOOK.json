@@ -1080,6 +1080,18 @@
       "amountUSD": -0.0170723112,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2027-01-01T08:28:05.071Z",
+      "fundingTime": "2027-01-01T08:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": -0.00002,
+      "markPrice": 60.21,
+      "amountUSD": -0.00337176,
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
