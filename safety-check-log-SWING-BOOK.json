@@ -1104,6 +1104,43 @@
       "amountUSD": -0.0027110272,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2027-01-02T00:00:05.098Z",
+      "fundingTime": "2027-01-02T00:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": -0.000058,
+      "markPrice": 58.574,
+      "amountUSD": -0.0095124176,
+      "paperTrading": true,
+      "mode": "swing-book"
+    },
+    {
+      "timestamp": "2027-01-02T00:00:05.098Z",
+      "type": "entry",
+      "symbol": "ETHUSDT",
+      "side": "sell",
+      "quantity": 0.25,
+      "price": 1548.65,
+      "sizeUSD": 387.1625,
+      "equity": 946.7992358398233,
+      "riskUSD": 25.037678571428557,
+      "riskPct": 2.7,
+      "momentumAtr": 1.4773733872520691,
+      "stopLossPrice": 1648.8007142857143,
+      "nkb": {
+        "kernelMA": 1580.3470952618618,
+        "sigma": 31.90233505567207,
+        "upperBand": 1676.054100428878,
+        "lowerBand": 1484.6400900948456,
+        "state": -1
+      },
+      "orderPlaced": true,
+      "orderId": "PAPER-1798848005098-ETHUSDT",
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
