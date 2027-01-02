@@ -1165,6 +1165,30 @@
       "amountUSD": 0.004944224999999999,
       "paperTrading": true,
       "mode": "swing-book"
+    },
+    {
+      "timestamp": "2027-01-02T16:00:05.052Z",
+      "fundingTime": "2027-01-02T16:00:00.000Z",
+      "type": "funding",
+      "symbol": "SOLUSDT",
+      "side": "short",
+      "rate": -0.000072,
+      "markPrice": 57.115,
+      "amountUSD": -0.011514384,
+      "paperTrading": true,
+      "mode": "swing-book"
+    },
+    {
+      "timestamp": "2027-01-02T16:00:05.052Z",
+      "fundingTime": "2027-01-02T16:00:00.000Z",
+      "type": "funding",
+      "symbol": "ETHUSDT",
+      "side": "short",
+      "rate": 0.000001,
+      "markPrice": 1496.12,
+      "amountUSD": 0.00037402999999999997,
+      "paperTrading": true,
+      "mode": "swing-book"
     }
   ]
 }
